@@ -1,0 +1,8 @@
+ext4-default  64M  mke2fs -t ext4
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Block count:              16384
+Block size:               4096
+Reserved GDT blocks:      7
+Inode size:	          256
+Journal inode:            8
+Gruppen mit BLOCK_UNINIT: 0

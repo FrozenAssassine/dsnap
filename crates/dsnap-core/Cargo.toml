@@ -1,0 +1,46 @@
+[package]
+name = "dsnap-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Core image format and block engine for dsnap"
+
+[features]
+default = ["zstd"]
+# Zstandard, whose reference library is C.
+zstd = ["dep:zstd"]
+# Build BLAKE3 without its bundled x86-64 assembly. Together with
+# --no-default-features the crate then needs no C toolchain at all. Hashing is slower; everything else is unchanged.
+pure-rust = ["blake3/pure"]
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+lz4_flex.workspace = true
+zstd = { version = "0.13", default-features = false, optional = true }
+flate2.workspace = true
+aes-gcm.workspace = true
+argon2.workspace = true
+rand.workspace = true
+zeroize.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crc32fast.workspace = true
+# The iSCSI login of a mounted image is the only thing that uses it.
+md-5 = "0.10"
+time.workspace = true
+hostname.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Without libfuse: it speaks to the kernel itself, so a static build works.
+fuser = { version = "0.15", default-features = false }
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile.workspace = true
+crc32fast.workspace = true

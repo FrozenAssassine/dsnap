@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=dsnap
+Comment=Back up and restore disks
+Comment[de]=Festplatten sichern und wiederherstellen
+Exec=dsnap-gui
+Icon=dsnap
+Terminal=false
+Categories=System;Utility;Archiving;

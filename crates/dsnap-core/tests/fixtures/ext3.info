@@ -1,0 +1,8 @@
+ext3  32M  mke2fs -t ext3
+Filesystem features:      has_journal ext_attr resize_inode dir_index filetype sparse_super large_file
+Block count:              8192
+Block size:               4096
+Reserved GDT blocks:      1
+Inode size:	          256
+Journal inode:            8
+Gruppen mit BLOCK_UNINIT: 0

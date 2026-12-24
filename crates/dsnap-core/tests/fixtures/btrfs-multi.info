@@ -1,0 +1,3 @@
+btrfs-multi  256M x2  mkfs.btrfs -d raid0 -m raid1
+num_devices		2
+incompat_flags		0x341

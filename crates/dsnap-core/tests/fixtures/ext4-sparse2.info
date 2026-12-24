@@ -1,0 +1,8 @@
+ext4-sparse2  100M  mke2fs -t ext4 -b 1024 -O sparse_super2
+Filesystem features:      has_journal ext_attr resize_inode dir_index sparse_super2 filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Block count:              102400
+Block size:               1024
+Reserved GDT blocks:      256
+Inode size:	          256
+Journal inode:            8
+Gruppen mit BLOCK_UNINIT: 9

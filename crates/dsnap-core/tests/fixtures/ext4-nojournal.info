@@ -1,0 +1,7 @@
+ext4-nojournal  32M  mke2fs -t ext4 -O ^has_journal
+Filesystem features:      ext_attr resize_inode dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Block count:              8192
+Block size:               4096
+Reserved GDT blocks:      3
+Inode size:	          256
+Gruppen mit BLOCK_UNINIT: 0

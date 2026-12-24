@@ -1,0 +1,8 @@
+btrfs-single  256M  mkfs.btrfs -m single -d single
+csum_type		0 (crc32c)
+total_bytes		268435456
+bytes_used		7217152
+sectorsize		4096
+nodesize		16384
+num_devices		1
+incompat_flags		0x341

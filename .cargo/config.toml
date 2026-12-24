@@ -1,0 +1,4 @@
+# The programs run on any Windows without installing Microsoft's C runtime
+# (VCRUNTIME140.dll) first.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,7 @@
+ext4-metabg  300M  mke2fs -t ext4 -b 1024 -O meta_bg,^resize_inode
+Filesystem features:      has_journal ext_attr dir_index filetype meta_bg extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum
+Block count:              307200
+Block size:               1024
+Inode size:	          256
+Journal inode:            8
+Gruppen mit BLOCK_UNINIT: 31

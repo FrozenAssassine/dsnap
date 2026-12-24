@@ -1,0 +1,33 @@
+[package]
+name = "dsnap-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command line interface for dsnap disk imaging"
+
+[[bin]]
+name = "dsnap"
+path = "src/main.rs"
+
+[features]
+default = ["zstd"]
+zstd = ["dsnap-core/zstd"]
+pure-rust = ["dsnap-core/pure-rust"]
+
+[dependencies]
+dsnap-core = { path = "../dsnap-core", default-features = false }
+anyhow.workspace = true
+clap.workspace = true
+indicatif.workspace = true
+time.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+rand.workspace = true
+rpassword = "7"
+ctrlc = { version = "3", features = ["termination"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true

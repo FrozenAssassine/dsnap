@@ -1,0 +1,21 @@
+reiserfs  64M  mkfs.reiserfs
+debugreiserfs 3.6.27
+
+
+Filesystem state: consistent
+
+Reiserfs super block in block 16 on 0x0 of format 3.6 with standard journal
+Count of blocks on the device: 16384
+Number of bitmaps: 1
+Blocksize: 4096
+Free blocks (count of blocks - used [journal, bitmaps, data, reserved] blocks): 8172
+Root block: 8211
+Filesystem is clean
+Tree height: 2
+Hash function used to sort names: "r5"
+Objectid map size 2, max 972
+Journal parameters:
+	Device [0x0]
+	Magic [0x55431aee]
+	Size 8193 blocks (including 1 for journal header) (first block 18)
+	Max transaction length 1024 blocks

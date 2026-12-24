@@ -1,0 +1,7 @@
+ext2-1k  16M  mke2fs -t ext2 -b 1024
+Filesystem features:      ext_attr resize_inode dir_index filetype sparse_super large_file
+Block count:              16384
+Block size:               1024
+Reserved GDT blocks:      63
+Inode size:	          256
+Gruppen mit BLOCK_UNINIT: 0

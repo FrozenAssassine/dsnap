@@ -1,0 +1,2 @@
+# The tests compare bytes, and the shell scripts have to keep their line ends.
+* -text

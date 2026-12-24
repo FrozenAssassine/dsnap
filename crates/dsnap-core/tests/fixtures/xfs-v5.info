@@ -1,0 +1,16 @@
+xfs-v5  320M  mkfs.xfs 
+blocksize = 4096
+dblocks = 81920
+logstart = 65543
+agblocks = 20480
+agcount = 4
+logblocks = 16384
+versionnum = 0xb4a5
+icount = 384
+ifree = 219
+fdblocks = 63601
+features2 = 0x18a
+features_compat = 0
+features_ro_compat = 0xf
+features_incompat = 0xb
+features_log_incompat = 0

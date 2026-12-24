@@ -1,0 +1,49 @@
+[workspace]
+members = ["crates/dsnap-core", "crates/dsnap-cli", "crates/dsnap-gui"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT OR Apache-2.0"
+authors = ["dsnap contributors"]
+repository = "https://github.com/FrozenAssassine/dsnap"
+description = "Block-level disk imaging in the spirit of Drive Snapshot"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+blake3 = "1"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "frame"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+aes-gcm = { version = "0.10", features = ["std"] }
+argon2 = { version = "0.5", features = ["std"] }
+rand = "0.8"
+zeroize = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive", "wrap_help"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
+hostname = "0.4"
+indicatif = "0.17"
+crc32fast = "1"
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Deliberately NOT panic = "abort": a shadow copy is released by a Drop
+# guard, and aborting would leak it. The parsers read raw on-disk
+# structures, so an unusual volume panicking is a case worth unwinding.
+panic = "unwind"
+strip = true
+
+# Hashing, encryption and compression without optimisation make the tests
+# many times slower; only the code of this project needs to be debuggable.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev]
+opt-level = 1

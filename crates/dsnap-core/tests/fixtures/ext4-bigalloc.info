@@ -1,0 +1,8 @@
+ext4-bigalloc  64M  mke2fs -t ext4 -O bigalloc,^resize_inode -C 16384
+Filesystem features:      has_journal ext_attr dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize bigalloc metadata_csum
+Block count:              16384
+Block size:               4096
+Cluster size:             16384
+Inode size:	          256
+Journal inode:            8
+Gruppen mit BLOCK_UNINIT: 0

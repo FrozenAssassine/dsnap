@@ -1,0 +1,574 @@
+//! The window: navigation, the job panel, the questions that protect running
+//! work, and the three pages. Everything in here runs on the interface thread
+//! and never waits for the disks; slow things run in tasks.
+
+pub mod backup_page;
+pub mod check_page;
+pub mod disk_graph;
+pub mod job_view;
+pub mod mount_page;
+pub mod restore_page;
+pub mod task;
+pub mod theme;
+pub mod widgets;
+
+#[cfg(test)]
+mod render;
+
+use crate::backend::Backend;
+use crate::job::{JobSpec, Phase};
+use dsnap_core::platform::disks::Disk;
+use eframe::egui::{self, Rounding};
+use job_view::{ActiveJob, Kind};
+use std::sync::Arc;
+use task::Task;
+use theme::bold;
+use theme::Palette;
+use widgets::Icon;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Backup,
+    Restore,
+    Check,
+    Mount,
+}
+
+/// What a page asks the window to do.
+pub enum Intent {
+    Start(Box<JobSpec>),
+    /// Read the list of disks again.
+    Reload,
+    Relaunch,
+}
+
+impl Intent {
+    fn start(spec: JobSpec) -> Self {
+        Intent::Start(Box::new(spec))
+    }
+}
+
+/// What the pages read each frame. Borrowed from the window, so nothing is
+/// copied and nothing is looked up twice.
+pub struct Env<'a> {
+    pub p: Palette,
+    pub backend: &'a Arc<dyn Backend>,
+    pub disks: &'a [Disk],
+    pub disk_error: Option<&'a str>,
+    pub can_read: bool,
+    /// A job is running: starting another one is not offered.
+    pub busy: bool,
+    /// The list of disks is being read.
+    pub reloading: bool,
+    /// Why restarting with rights failed, if it did.
+    pub elevate_error: Option<&'a str>,
+}
+
+/// A question the window asks before it lets go of something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    /// The window is being closed while a job runs.
+    Close,
+    /// Stop was pressed during a restore.
+    StopRestore,
+}
+
+pub struct App {
+    pub backend: Arc<dyn Backend>,
+    pub disks: Vec<Disk>,
+    pub disk_error: Option<String>,
+    pub page: Page,
+    /// `None` follows the system.
+    pub dark: Option<bool>,
+    pub backup: backup_page::BackupPage,
+    pub restore: restore_page::RestorePage,
+    pub check: check_page::CheckPage,
+    pub mount: mount_page::MountPage,
+    pub job: Option<ActiveJob>,
+    pub dialog: Option<Dialog>,
+    /// The window is closing once the running job has stopped.
+    pub closing: bool,
+    /// Set when the user chose to stop; the close command follows the job.
+    pub elevate_error: Option<String>,
+    reload: Option<Task<Result<Vec<Disk>, String>>>,
+}
+
+impl App {
+    pub fn new(backend: Arc<dyn Backend>) -> Self {
+        let (disks, disk_error) = match backend.disks() {
+            Ok(d) => (d, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        App {
+            backend,
+            disks,
+            disk_error,
+            page: Page::Backup,
+            dark: None,
+            backup: backup_page::BackupPage::new(),
+            restore: restore_page::RestorePage::default(),
+            check: check_page::CheckPage::default(),
+            mount: mount_page::MountPage::default(),
+            job: None,
+            dialog: None,
+            closing: false,
+            elevate_error: None,
+            reload: None,
+        }
+    }
+
+    /// Whether a job is running and not yet finished.
+    pub fn running(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| !j.finished())
+    }
+
+    /// Start a job and show its progress.
+    pub fn start(&mut self, spec: JobSpec) {
+        let kind = Kind::of(&spec);
+        let handle = self.backend.start(spec);
+        self.job = Some(ActiveJob::new(kind, handle));
+    }
+
+    /// One frame of the window.
+    pub fn ui(&mut self, ctx: &egui::Context, system_dark: bool) {
+        let p = Palette::of(self.dark.unwrap_or(system_dark));
+        theme::apply(ctx, &p);
+        self.pump();
+        self.handle_close(ctx);
+
+        let mut intent = None;
+        let running = self.running();
+        {
+            let App {
+                backend,
+                disks,
+                disk_error,
+                page,
+                backup,
+                restore,
+                check,
+                mount,
+                job,
+                dialog,
+                dark,
+                elevate_error,
+                reload,
+                ..
+            } = self;
+
+            egui::TopBottomPanel::top("top")
+                .frame(
+                    egui::Frame::none()
+                        .fill(p.card)
+                        .stroke(egui::Stroke::new(1.0_f32, p.border))
+                        .inner_margin(egui::Margin::symmetric(20.0, 0.0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(NAV_H);
+                        ui.label(bold("dsnap", 18.0));
+                        if backend.is_demo() {
+                            widgets::badge(ui, &p, "DEMO");
+                        }
+                        ui.add_space(12.0);
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        for (pg, icon, de, en) in [
+                            (Page::Backup, Icon::Backup, "Sichern", "Back up"),
+                            (Page::Restore, Icon::Restore, "Wiederherstellen", "Restore"),
+                            (Page::Check, Icon::Check, "Prüfen", "Check"),
+                            (Page::Mount, Icon::Drive, "Als Laufwerk", "As a drive"),
+                        ] {
+                            if tab(ui, &p, icon, crate::i18n::tr(de, en), *page == pg) {
+                                *page = pg;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if mode_button(ui, &p) {
+                                *dark = Some(!p.dark);
+                            }
+                        });
+                    });
+                });
+
+            let job_running = job.as_ref().is_some_and(|j| !j.finished());
+            if job_running {
+                egui::TopBottomPanel::bottom("job")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(p.card)
+                            .stroke(egui::Stroke::new(1.0_f32, p.border))
+                            .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
+                    )
+                    .show(ctx, |ui| {
+                        if let Some(j) = job.as_mut() {
+                            if job_view::progress(ui, &p, j) {
+                                // Stopping a restore that writes needs a yes:
+                                // the target is unusable afterwards.
+                                if j.writes() {
+                                    *dialog = Some(Dialog::StopRestore);
+                                } else {
+                                    j.cancel();
+                                }
+                            }
+                        }
+                    });
+            }
+
+            // The fixed line of the two pages with a start button; it stays
+            // in view while the page above it scrolls. While a job runs, its
+            // progress takes that place.
+            let footer_page = matches!(*page, Page::Backup | Page::Restore);
+            if footer_page && job.is_none() {
+                egui::TopBottomPanel::bottom("footer")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(p.card)
+                            .stroke(egui::Stroke::new(1.0_f32, p.border))
+                            .inner_margin(egui::Margin::symmetric(20.0, 12.0)),
+                    )
+                    .show(ctx, |ui| {
+                        let env = Env {
+                            p,
+                            backend,
+                            disks,
+                            disk_error: disk_error.as_deref(),
+                            can_read: backend.can_read_disks(),
+                            busy: running,
+                            reloading: reload.is_some(),
+                            elevate_error: elevate_error.as_deref(),
+                        };
+                        let found = match *page {
+                            Page::Backup => backup.footer(ui, &env),
+                            _ => restore.footer(ui, &env),
+                        };
+                        intent = found.or(intent.take());
+                    });
+            }
+
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::none()
+                        .fill(p.panel)
+                        // The scroll bar takes the rest of the right margin.
+                        .inner_margin(egui::Margin {
+                            left: 20.0,
+                            right: 6.0,
+                            top: 16.0,
+                            bottom: 0.0,
+                        }),
+                )
+                .show(ctx, |ui| {
+                    let env = Env {
+                        p,
+                        backend,
+                        disks,
+                        disk_error: disk_error.as_deref(),
+                        can_read: backend.can_read_disks(),
+                        busy: running,
+                        reloading: reload.is_some(),
+                        elevate_error: elevate_error.as_deref(),
+                    };
+                    // The same width with and without a scroll bar.
+                    let width = ui.available_width() - theme::SCROLL_W;
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width(width);
+                            if let Some(j) = job.as_ref().filter(|j| j.finished()) {
+                                if job_view::result(ui, &p, j, backend).clear {
+                                    *job = None;
+                                }
+                                ui.add_space(END_SPACE);
+                                return;
+                            }
+                            match *page {
+                                Page::Backup => {
+                                    intent = backup.ui(ui, &env).or(intent.take());
+                                }
+                                Page::Restore => {
+                                    intent = restore.ui(ui, &env).or(intent.take());
+                                }
+                                Page::Check => {
+                                    intent = check.ui(ui, &env).or(intent.take());
+                                }
+                                Page::Mount => intent = mount.ui(ui, &env).or(intent.take()),
+                            }
+                            ui.add_space(END_SPACE);
+                        });
+                });
+        }
+
+        if self.dialog.is_some() {
+            self.dialog_ui(ctx);
+        }
+        if let Some(i) = intent {
+            match i {
+                Intent::Start(spec) => self.start(*spec),
+                Intent::Reload => {
+                    if self.reload.is_none() && !self.running() {
+                        let b = self.backend.clone();
+                        self.reload = Some(Task::spawn(move || b.disks()));
+                    }
+                }
+                Intent::Relaunch => {
+                    if let Err(e) = self.backend.relaunch_elevated() {
+                        self.elevate_error = Some(e);
+                    } else {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Show a new list of disks. A name like `HD2` may stand for another
+    /// device than before, so nothing that was picked by name is carried over
+    /// unless it is the same disk; a restore target never is.
+    pub fn set_disks(&mut self, new: Vec<Disk>) {
+        let old = std::mem::replace(&mut self.disks, new);
+        self.disk_error = None;
+        self.backup.disks_changed(&old, &self.disks);
+        self.check.disks_changed(&old, &self.disks);
+        self.restore.disks_changed();
+    }
+
+    /// Take in what the running job has reported.
+    fn pump(&mut self) {
+        if let Some(j) = self.job.as_mut() {
+            j.pump();
+        }
+        if let Some(answer) = self.reload.as_ref().and_then(|t| t.poll()) {
+            self.reload = None;
+            match answer.and_then(|r| r) {
+                Ok(d) => self.set_disks(d),
+                Err(e) => {
+                    self.set_disks(Vec::new());
+                    self.disk_error = Some(e);
+                }
+            }
+        }
+        self.restore.pump(&self.backend);
+        self.check.pump(&self.backend);
+        self.mount.pump(&self.backend);
+    }
+
+    /// Closing the window while a job runs asks first. The window stays open
+    /// until the job has stopped by itself or was stopped on purpose.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        let requested = ctx.input(|i| i.viewport().close_requested());
+        if requested && self.running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !self.closing {
+                self.dialog = Some(Dialog::Close);
+            }
+        }
+        if self.closing && !self.running() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if self.running() || self.reload.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn dialog_ui(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialog else { return };
+        let p = Palette::of(self.dark.unwrap_or(ctx.style().visuals.dark_mode));
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("dialog-dim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(screen, Rounding::ZERO, p.dim);
+                ui.allocate_rect(screen, egui::Sense::click_and_drag());
+            });
+
+        let (kind, phase) = self
+            .job
+            .as_ref()
+            .map(|j| (j.kind, j.phase))
+            .unwrap_or((Kind::Backup, None));
+        let writes = matches!(phase, Some(Phase::Restore));
+        let mut answer: Option<bool> = None;
+        egui::Window::new("dialog")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([460.0, 0.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(p.card)
+                    .rounding(Rounding::same(10.0))
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::same(18.0)),
+            )
+            .show(ctx, |ui| {
+                let (title, body, yes, no) = match dialog {
+                    Dialog::Close => (
+                        crate::i18n::tr("Vorgang läuft", "A job is running"),
+                        match kind {
+                            Kind::Backup => crate::i18n::tr(
+                                "Beim Schließen wird die Sicherung abgebrochen. Das unvollständige Abbild wird entfernt. Ein bereits geschriebenes, aber noch nicht geprüftes Abbild bleibt.",
+                                "Closing stops the backup. The partial image is removed. An image that is already written but not yet checked stays.",
+                            ),
+                            Kind::Restore if writes => crate::i18n::tr(
+                                "Die Wiederherstellung schreibt gerade auf das Ziel. Wird sie abgebrochen, ist das Ziel danach unbrauchbar und muss erneut wiederhergestellt werden.",
+                                "The restore is writing to the target now. If it is stopped, the target is unusable afterwards and has to be restored again.",
+                            ),
+                            Kind::Restore => crate::i18n::tr(
+                                "Die Prüfung des Abbilds läuft. Das Ziel ist noch unverändert; beim Abbruch bleibt es so.",
+                                "The image is being checked. The target is still unchanged, and stays so if this is stopped.",
+                            ),
+                            _ => crate::i18n::tr(
+                                "Der Vorgang wird abgebrochen. Nichts am Quellmedium wird verändert.",
+                                "The job is stopped. The source is not changed.",
+                            ),
+                        },
+                        crate::i18n::tr("Abbrechen und schließen", "Stop and close"),
+                        crate::i18n::tr("Weiterarbeiten", "Keep working"),
+                    ),
+                    Dialog::StopRestore => (
+                        crate::i18n::tr("Wiederherstellung abbrechen?", "Stop the restore?"),
+                        if writes {
+                            crate::i18n::tr(
+                                "Das Ziel ist danach unbrauchbar und muss erneut wiederhergestellt werden.",
+                                "The target is unusable afterwards and has to be restored again.",
+                            )
+                        } else {
+                            crate::i18n::tr(
+                                "Das Ziel bleibt unverändert.",
+                                "The target stays unchanged.",
+                            )
+                        },
+                        crate::i18n::tr("Abbrechen", "Stop"),
+                        crate::i18n::tr("Weiter", "Continue"),
+                    ),
+                };
+                ui.label(bold(title, 16.0));
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(body).wrap());
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::primary(ui, &p, yes, true) {
+                            answer = Some(true);
+                        }
+                        if ui.button(no).clicked() {
+                            answer = Some(false);
+                        }
+                    });
+                });
+            });
+        match answer {
+            Some(true) => {
+                if let Some(j) = self.job.as_mut() {
+                    j.cancel();
+                }
+                self.dialog = None;
+                if dialog == Dialog::Close {
+                    self.closing = true;
+                }
+            }
+            Some(false) => self.dialog = None,
+            None => {}
+        }
+    }
+}
+
+/// Room below the last thing on a page, so that it does not end at the panel
+/// under it.
+const END_SPACE: f32 = 28.0;
+
+/// Height of the line with the pages.
+const NAV_H: f32 = 48.0;
+
+/// The name of a page in the top line; the current one is underlined.
+fn tab(ui: &mut egui::Ui, p: &Palette, icon: Icon, text: &str, on: bool) -> bool {
+    let font = if on {
+        theme::bold_font(13.5)
+    } else {
+        egui::FontId::proportional(13.5)
+    };
+    let galley = ui.painter().layout_no_wrap(text.into(), font, p.text);
+    let size = egui::vec2(galley.size().x + 44.0, NAV_H);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let kind = egui::WidgetType::SelectableLabel;
+    resp.widget_info(|| egui::WidgetInfo::selected(kind, true, on, text));
+    let color = if on || resp.hovered() {
+        p.accent
+    } else {
+        p.weak
+    };
+    let painter = ui.painter();
+    let c = egui::pos2(rect.left() + 18.0, rect.center().y);
+    widgets::icon(painter, icon, c, color);
+    let at = egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0);
+    let ink = if on { p.accent } else { p.text };
+    painter.galley_with_override_text_color(at, galley, ink);
+    if on {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 8.0, rect.bottom() - 3.0),
+            egui::pos2(rect.right() - 8.0, rect.bottom()),
+        );
+        painter.rect_filled(bar, Rounding::same(1.5), p.accent);
+    }
+    if resp.has_focus() {
+        widgets::focus_ring(painter, rect.shrink(6.0), p.accent);
+    }
+    resp.clicked()
+}
+
+/// Switches between light and dark.
+fn mode_button(ui: &mut egui::Ui, p: &Palette) -> bool {
+    let text = if p.dark {
+        crate::i18n::tr("Helle Ansicht", "Light mode")
+    } else {
+        crate::i18n::tr("Dunkle Ansicht", "Dark mode")
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(6.0), p.accent_soft);
+    }
+    widgets::icon(ui.painter(), Icon::Mode, rect.center(), p.text);
+    if resp.has_focus() {
+        widgets::focus_ring(ui.painter(), rect.shrink(3.0), p.accent);
+    }
+    resp.on_hover_text(text).clicked()
+}
+
+/// Reads the disks again. Off while a job works on them.
+pub fn reload_button(ui: &mut egui::Ui, env: &Env) -> bool {
+    let text = if env.reloading {
+        crate::i18n::tr("Wird gelesen …", "Reading …")
+    } else {
+        crate::i18n::tr("Neu einlesen", "Read again")
+    };
+    let button = egui::Button::new(text).min_size(egui::vec2(0.0, theme::CONTROL_H));
+    ui.add_enabled(!env.busy && !env.reloading, button)
+        .on_hover_text(crate::i18n::tr(
+            "Liste der Festplatten neu einlesen, zum Beispiel nach dem Anstecken",
+            "Read the list of disks again, for example after plugging one in",
+        ))
+        .clicked()
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let system_dark = ctx.style().visuals.dark_mode;
+        self.ui(ctx, system_dark);
+    }
+}
+
+/// Darkens the window behind a dialog and swallows clicks there.
+pub fn dim(ctx: &egui::Context, p: &Palette) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("dialog-dim"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.painter().rect_filled(screen, Rounding::ZERO, p.dim);
+            ui.allocate_rect(screen, egui::Sense::click_and_drag());
+        });
+}

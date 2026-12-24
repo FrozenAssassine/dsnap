@@ -1,0 +1,31 @@
+[package]
+name = "dsnap-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Desktop interface for dsnap disk imaging"
+
+[[bin]]
+name = "dsnap-gui"
+path = "src/main.rs"
+
+[features]
+default = ["zstd"]
+zstd = ["dsnap-core/zstd"]
+pure-rust = ["dsnap-core/pure-rust"]
+
+[dependencies]
+dsnap-core = { path = "../dsnap-core", default-features = false }
+anyhow.workspace = true
+eframe = "0.29"
+egui = "0.29"
+rfd = "0.15"
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+# Used by the tests only: a GPT disk built by hand, and PNG output of the
+# rendered scenes.
+crc32fast.workspace = true
+png = "0.18"

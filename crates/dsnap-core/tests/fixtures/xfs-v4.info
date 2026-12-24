@@ -1,0 +1,16 @@
+xfs-v4  320M  mkfs.xfs -m crc=0
+blocksize = 4096
+dblocks = 81920
+logstart = 65540
+agblocks = 20480
+agcount = 4
+logblocks = 16384
+versionnum = 0xb4a4
+icount = 384
+ifree = 219
+fdblocks = 64637
+features2 = 0x28a
+features_compat = 0
+features_ro_compat = 0
+features_incompat = 0
+features_log_incompat = 0
