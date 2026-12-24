@@ -1,0 +1,152 @@
+name: build
+
+on:
+  push:
+    branches: [main, release]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  # A release that is being published is not to be cut off.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/release' }}
+
+env:
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: read
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: This version is not published yet
+        if: github.ref == 'refs/heads/release' || github.base_ref == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.read.outputs.version }}
+        run: |
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/tags" --jq '.[].name')
+          if printf '%s\n' "$tags" | grep -qxF "v$VERSION"; then
+            echo "::error file=Cargo.toml::v$VERSION is already published. Raise the version in Cargo.toml first."
+            exit 1
+          fi
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy,rustfmt
+          rustup default $env:RUST_VERSION
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+      - name: Start the program
+        run: |
+          target\release\dsnap.exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          mkdir out | Out-Null
+          copy target\release\dsnap.exe, target\release\dsnap-gui.exe out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: out/
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    # Its glibc decides on which systems the programs run.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+          sudo apt-get update -q
+          sudo apt-get install -qy fuse3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release --workspace
+      - name: Pack
+        run: |
+          mkdir -p out dsnap-linux-x86_64
+          sh linux-paket/build-deb.sh target/release out
+          cp target/release/dsnap target/release/dsnap-gui README.md LICENSE-MIT LICENSE-APACHE dsnap-linux-x86_64/
+          tar --owner=0 --group=0 -czf out/dsnap-linux-x86_64.tar.gz dsnap-linux-x86_64
+      - name: Install the package and start the program
+        run: |
+          sudo apt-get install -qy ./out/*.deb
+          dsnap --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: out/
+          if-no-files-found: error
+
+  nixos:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix flake check -L
+      - name: Pack the sources and build from the archive
+        run: |
+          mkdir out
+          sh nixos/build-tar.sh out
+          tar -xzf out/dsnap-nixos.tar.gz -C "$RUNNER_TEMP"
+          nix build -L "path:$RUNNER_TEMP/dsnap"
+          ./result/bin/dsnap --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nixos
+          path: out/
+          if-no-files-found: error
+
+  release:
+    needs: [version, windows, linux, nixos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          merge-multiple: true
+      - name: Checksums
+        working-directory: files
+        run: |
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+          test "$(ls | wc -l)" = 6
+      - name: Publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" files/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "dsnap $VERSION" \
+            --generate-notes
