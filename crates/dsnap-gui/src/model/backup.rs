@@ -243,6 +243,71 @@ pub fn assign_names(jobs: &mut [DiskJob], date: &str, time: &str, exists: &dyn F
     }
 }
 
+/// The file name for what was typed as the name of an image: `Fotos` gives
+/// `Fotos.dsna`. `None` for what cannot name a file on every system an image
+/// may be taken to.
+pub fn typed_name(typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let cut = typed.len().saturating_sub(5);
+    let stem = match typed.get(cut..) {
+        Some(end) if end.eq_ignore_ascii_case(".dsna") => &typed[..cut],
+        _ => typed,
+    };
+    let bad = |c: char| c.is_control() || "/\\:*?\"<>|".contains(c);
+    if stem.chars().all(|c| c == '.') || stem.contains(bad) {
+        return None;
+    }
+    // Names Windows keeps for devices, with any ending.
+    let first = stem
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let numbered = first.len() == 4
+        && (first.starts_with("COM") || first.starts_with("LPT"))
+        && first.ends_with(|c: char| c.is_ascii_digit());
+    if numbered || ["CON", "PRN", "AUX", "NUL"].contains(&first.as_str()) {
+        return None;
+    }
+    Some(format!("{stem}.dsna"))
+}
+
+/// Give the jobs the names typed for their disks, and say what is wrong with
+/// the names then. A disk with nothing typed keeps its proposed name. An image
+/// that is there already is never written over.
+pub fn apply_names(
+    jobs: &mut [DiskJob],
+    typed: &BTreeMap<String, String>,
+    exists: &dyn Fn(&str) -> bool,
+) -> Vec<Note> {
+    let mut notes = Vec::new();
+    for job in jobs.iter_mut() {
+        let Some(text) = typed.get(&job.disk_id).filter(|t| !t.trim().is_empty()) else {
+            continue;
+        };
+        match typed_name(text) {
+            Some(name) => job.file_name = name,
+            None => notes.push(Note::BadName {
+                disk_id: job.disk_id.clone(),
+            }),
+        }
+    }
+    for (i, job) in jobs.iter().enumerate() {
+        let name = &job.file_name;
+        // Windows and its file systems do not tell `A` from `a`.
+        let twice = jobs[..i]
+            .iter()
+            .any(|j| j.file_name.to_lowercase() == name.to_lowercase());
+        if twice {
+            notes.push(Note::NameTwice { name: name.clone() });
+        } else if exists(name) {
+            notes.push(Note::NameTaken { name: name.clone() });
+        }
+    }
+    notes
+}
+
 /// The settings of the form that apply to every image.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
@@ -319,6 +384,18 @@ pub enum Note {
     },
     PasswordEmpty,
     PasswordMismatch,
+    /// What was typed for this disk cannot be a file name.
+    BadName {
+        disk_id: String,
+    },
+    /// Two images of this run would get this name.
+    NameTwice {
+        name: String,
+    },
+    /// The folder holds a file of this name already.
+    NameTaken {
+        name: String,
+    },
     /// A differential image has no earlier image for this disk.
     ParentMissing {
         disk_id: String,
@@ -354,6 +431,9 @@ impl Note {
                 | Note::TargetInPicked { .. }
                 | Note::PasswordEmpty
                 | Note::PasswordMismatch
+                | Note::BadName { .. }
+                | Note::NameTwice { .. }
+                | Note::NameTaken { .. }
                 | Note::ParentMissing { .. }
         )
     }
@@ -572,6 +652,73 @@ mod tests {
         let jobs = plan(&sel, &disks);
         assert!(jobs[0].forced_whole);
         assert_eq!(jobs[0].partitions, None);
+    }
+
+    #[test]
+    fn a_typed_name_becomes_a_file_name() {
+        assert_eq!(typed_name(" Fotos ").as_deref(), Some("Fotos.dsna"));
+        assert_eq!(
+            typed_name("Büro 2026.DSNA").as_deref(),
+            Some("Büro 2026.dsna")
+        );
+        assert_eq!(typed_name("v1.2").as_deref(), Some("v1.2.dsna"));
+        assert_eq!(typed_name("comics").as_deref(), Some("comics.dsna"));
+        for bad in [
+            "a/b", "a\\b", "C:", "wo?", "..", ".dsna", "nul", "CON.x", "lpt1",
+        ] {
+            assert_eq!(typed_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn typed_names_replace_proposals_and_overwrite_nothing() {
+        let job = |disk: &str| DiskJob {
+            disk_id: disk.into(),
+            partitions: None,
+            picked: Vec::new(),
+            has_table: false,
+            forced_whole: false,
+            used: 0,
+            source_size: 0,
+            companions: Vec::new(),
+            file_name: format!("{disk}_auto.dsna"),
+        };
+        let check = |typed: &[(&str, &str)]| {
+            let mut jobs = vec![job("HD1"), job("HD2")];
+            let typed = typed
+                .iter()
+                .map(|(d, t)| (d.to_string(), t.to_string()))
+                .collect();
+            let notes = apply_names(&mut jobs, &typed, &|n| n == "alt.dsna");
+            let names: Vec<String> = jobs.into_iter().map(|j| j.file_name).collect();
+            (names, notes)
+        };
+        let (names, notes) = check(&[("HD1", "Fotos"), ("HD2", "  ")]);
+        assert_eq!(names, ["Fotos.dsna", "HD2_auto.dsna"]);
+        assert!(notes.is_empty());
+        let (_, notes) = check(&[("HD1", "x"), ("HD2", "X")]);
+        assert_eq!(
+            notes,
+            [Note::NameTwice {
+                name: "X.dsna".into()
+            }]
+        );
+        let (_, notes) = check(&[("HD2", "alt")]);
+        assert_eq!(
+            notes,
+            [Note::NameTaken {
+                name: "alt.dsna".into()
+            }]
+        );
+        let (names, notes) = check(&[("HD1", "a/b")]);
+        assert_eq!(names[0], "HD1_auto.dsna");
+        assert_eq!(
+            notes,
+            [Note::BadName {
+                disk_id: "HD1".into()
+            }]
+        );
+        assert!(notes[0].blocks());
     }
 
     #[test]

@@ -973,6 +973,12 @@ pub fn unlock_volume(f: &File) {
     let _ = ioctl(f, FSCTL_UNLOCK_VOLUME, None, &mut out);
 }
 
+/// Only Linux keeps a cache for a disk apart from those of its volumes that
+/// could hand out old contents.
+pub fn drop_cached(_path: &Path) -> Result<()> {
+    Ok(())
+}
+
 /// Windows has no `/proc/mounts`; a drive letter is by definition mounted.
 pub fn is_mounted(path: &Path) -> bool {
     let s = path.to_string_lossy().to_uppercase();

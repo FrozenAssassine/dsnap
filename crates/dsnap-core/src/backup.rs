@@ -518,6 +518,12 @@ fn read_out(
     // underneath them yields whatever has been flushed so far -- which, on a
     // volume written to moments earlier, can be none of it. So each of those
     // partitions is read from a shadow copy of its volume instead.
+    // Before anything is read from a device, the partition table included.
+    let fresh = if crate::platform::is_device_path(&source_path) {
+        crate::platform::drop_cached(&source_path)
+    } else {
+        Ok(())
+    };
     let disk_volumes = host.mounted_volumes(&source_path);
     let is_disk = disk_volumes.is_some();
     // Asked now: after a lock and dismount there is no file system to tell
@@ -541,10 +547,16 @@ fn read_out(
         None => Ranges::default(),
     };
     // A volume that is not wanted needs neither a copy nor a lock.
+    let mounted = live_volumes.len();
     live_volumes.retain(|v| {
         !v.extent
             .is_some_and(|(start, len)| omitted.covers(start, len))
     });
+    // What stays mounted beside what is read keeps the cache of the disk
+    // alive: then it must have been dropped.
+    if live_volumes.len() < mounted {
+        fresh?;
+    }
     let file = match &to {
         To::Image(out) => Some(out.to_path_buf()),
         To::Target { id, .. } => Some(crate::source::resolve_source_path(id))
@@ -556,7 +568,8 @@ fn read_out(
     let assemble =
         !live_volumes.is_empty() && opts.snapshot != SnapshotMode::Never && host.can_freeze();
     if !live_volumes.is_empty() && !assemble {
-        let names: Vec<&str> = live_volumes.iter().map(|v| v.name.as_str()).collect();
+        let mut names: Vec<&str> = live_volumes.iter().map(|v| v.name.as_str()).collect();
+        names.dedup();
         if opts.snapshot == SnapshotMode::Never {
             // A locked volume has nothing waiting to be flushed.
             let (locked, open): (Vec<&str>, Vec<&str>) =

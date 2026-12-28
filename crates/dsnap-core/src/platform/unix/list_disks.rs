@@ -28,6 +28,42 @@ fn used_at(mount: &str) -> Option<u64> {
     Some((s.f_blocks as u64).saturating_sub(s.f_bfree as u64) * s.f_frsize as u64)
 }
 
+/// The name of the file system on device `dev`, as udev noted it. Asking there
+/// needs no rights and also works for a volume that is not mounted.
+pub(super) fn label_of(dev: u64) -> Option<String> {
+    let note = format!("/run/udev/data/b{}:{}", libc::major(dev), libc::minor(dev));
+    label_in(&std::fs::read_to_string(note).ok()?)
+}
+
+fn label_in(note: &str) -> Option<String> {
+    let encoded = note
+        .lines()
+        .find_map(|l| l.strip_prefix("E:ID_FS_LABEL_ENC="))?;
+    // `\x20` and the like stand for bytes that may not be in a file name.
+    let mut bytes = Vec::new();
+    let mut rest = encoded;
+    while let Some(c) = rest.chars().next() {
+        let escaped = rest
+            .strip_prefix("\\x")
+            .and_then(|r| Some((u8::from_str_radix(r.get(..2)?, 16).ok()?, r.get(2..)?)));
+        match escaped {
+            Some((byte, after)) => {
+                bytes.push(byte);
+                rest = after;
+            }
+            None => {
+                bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    let label: String = String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    Some(label.trim().to_string()).filter(|l| !l.is_empty())
+}
+
 fn volume(dev: &str, mounts: &[Mount]) -> Option<VolumeInfo> {
     let id = block_number(Path::new(dev))?;
     let mounted_at: Vec<String> = mounts
@@ -52,7 +88,7 @@ fn volume(dev: &str, mounts: &[Mount]) -> Option<VolumeInfo> {
         id: dev.to_string(),
         used: mounted_at.first().and_then(|m| used_at(m)),
         mounted_at,
-        label: None,
+        label: label_of(id),
         filesystem,
         locked: false,
         is_system,
@@ -157,4 +193,21 @@ pub fn list_disks() -> Result<Vec<Disk>> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_taken_from_what_udev_noted() {
+        let note = |v: &str| format!("S:disk/x\nE:ID_FS_LABEL=_\nE:ID_FS_LABEL_ENC={v}\nE:X=1\n");
+        let of = |v: &str| label_in(&note(v));
+        assert_eq!(of("Archiv").as_deref(), Some("Archiv"));
+        assert_eq!(of("Meine\\x20Daten").as_deref(), Some("Meine Daten"));
+        assert_eq!(of("B\u{fc}ro\\x2f1").as_deref(), Some("B\u{fc}ro/1"));
+        assert_eq!(of("a\\x").as_deref(), Some("a\\x"), "no escape");
+        assert_eq!(of("\\x20"), None);
+        assert_eq!(label_in("E:ID_FS_TYPE=ntfs\n"), None);
+    }
 }

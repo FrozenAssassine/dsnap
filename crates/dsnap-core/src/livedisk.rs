@@ -289,9 +289,9 @@ impl DiskHost for SystemHost {
     #[cfg(unix)]
     fn mounted_volumes(&mut self, disk: &Path) -> Option<Vec<MountedVolume>> {
         platform::is_physical_drive(disk).then(|| {
-            platform::mounted_volumes_on_disk(disk)
+            platform::mounted_extents_on_disk(disk)
                 .into_iter()
-                .map(|name| MountedVolume { name, extent: None })
+                .map(|(name, extent)| MountedVolume { name, extent })
                 .collect()
         })
     }
