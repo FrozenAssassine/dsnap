@@ -1,7 +1,8 @@
 //! `dsnap-core` — block-level disk imaging.
 //!
-//! A clean-room reimplementation of the working principles of Drive
-//! Snapshot: read a volume block by block, skip what the file system says
+//! A reimplementation of the working principles of Drive Snapshot (only
+//! [`sna`], which reads the images of the original, draws on an analysis of
+//! that program): read a volume block by block, skip what the file system says
 //! is free, compress and optionally encrypt the rest, and write it to a
 //! self-describing image that can be verified, browsed and restored.
 //!
@@ -33,6 +34,7 @@ pub mod platform;
 pub mod restore;
 pub mod rotate;
 pub mod salvage;
+pub mod sna;
 pub mod source;
 pub mod split;
 pub mod vars;

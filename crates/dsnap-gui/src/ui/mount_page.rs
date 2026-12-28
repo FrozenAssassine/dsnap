@@ -166,6 +166,7 @@ impl MountPage {
                     parent: &mut self.parent_text,
                     password: &mut self.password,
                     show: &mut self.show_pw,
+                    sna: true,
                 },
             );
         });

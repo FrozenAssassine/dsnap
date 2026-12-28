@@ -30,6 +30,8 @@ serde_json.workspace = true
 crc32fast.workspace = true
 # The iSCSI login of a mounted image is the only thing that uses it.
 md-5 = "0.10"
+# The key of an encrypted `.sna` is stretched with it.
+sha2 = "0.10"
 time.workspace = true
 hostname.workspace = true
 
@@ -41,6 +43,5 @@ libc = "0.2"
 fuser = { version = "0.15", default-features = false }
 
 [dev-dependencies]
-sha2 = "0.10"
 tempfile.workspace = true
 crc32fast.workspace = true

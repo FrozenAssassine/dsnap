@@ -29,7 +29,7 @@ fn opened(what: &Opening) -> Result<ImageReader, CoreError> {
         .parent
         .clone()
         .or_else(|| image::find_parent(&what.image));
-    image::open_with_parent(&what.image, parent.as_deref(), what.password.as_deref())
+    image::open_to_browse(&what.image, parent.as_deref(), what.password.as_deref())
 }
 
 struct RealDrive {
@@ -180,6 +180,12 @@ impl Backend for RealBackend {
         } else {
             dialog.pick_file()
         }
+    }
+
+    fn pick_browsable(&self) -> Option<PathBuf> {
+        rfd::FileDialog::new()
+            .add_filter("dsnap / Drive Snapshot image", &["dsna", "sna"])
+            .pick_file()
     }
 
     fn pick_folder(&self, start: Option<&Path>) -> Option<PathBuf> {
