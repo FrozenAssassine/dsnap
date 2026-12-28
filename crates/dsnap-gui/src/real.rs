@@ -9,8 +9,9 @@ use dsnap_core::error::Error as CoreError;
 use dsnap_core::extract::{self, FileVolume};
 use dsnap_core::image::{self, ImageReader};
 use dsnap_core::mount;
-use dsnap_core::partitions;
+use dsnap_core::partitions::{self, PartitionId};
 use dsnap_core::platform::{self, disks::Disk, Place};
+use dsnap_core::unmount::{self, Mounted};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -162,6 +163,11 @@ impl Backend for RealBackend {
 
     fn start(&self, spec: JobSpec) -> JobHandle {
         job::spawn(spec)
+    }
+
+    fn mounts_in_the_way(&self, source: &str, partitions: Option<&[PartitionId]>) -> Vec<Mounted> {
+        // What cannot be read now fails in the job, which says why.
+        unmount::in_the_way(source, partitions).unwrap_or_default()
     }
 
     fn open_folder(&self, dir: &Path) {

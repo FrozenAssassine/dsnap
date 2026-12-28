@@ -360,6 +360,14 @@ fn scenes() -> Vec<Scene> {
             pick_part(app, "HD5", 0);
             backup_folder(app, "E:\\Abbilder");
         }),
+        scene("03b_sichern_aushaengen", false, |app| {
+            pick_disk(app, "HD2");
+            backup_folder(app, "E:\\Abbilder");
+            start_while_mounted(app, &["/media/me/Daten", "/media/me/Fotos"]);
+        }),
+        scene("03c_sichern_system_eingehaengt", false, |app| {
+            start_while_mounted(app, &["/"]);
+        }),
         scene("04_sichern_dunkel", true, |app| {
             pick_disk(app, "HD2");
             pick_part(app, "HD5", 0);
@@ -649,4 +657,63 @@ fn file_names_are_not_kept_across_a_run() {
     assert!(app.running());
     step(&mut app);
     assert!(!app.backup.keeps_names());
+}
+
+/// Press "start" for a backup of one disk, with these of it mounted.
+fn start_while_mounted(app: &mut App, at: &[&'static str]) {
+    let step = crate::job::BackupStep {
+        label: "Demo".into(),
+        source: "HD2".into(),
+        image: PathBuf::from("image.dsna"),
+        opts: Default::default(),
+        bytes_total: 0,
+        verify_parent: None,
+        unmount: Vec::new(),
+    };
+    crate::demo::MOUNTED.set(at.to_vec());
+    app.start_or_ask(crate::job::JobSpec::Backup {
+        steps: vec![step],
+        verify_after: false,
+    });
+    crate::demo::MOUNTED.set(Vec::new());
+}
+
+#[test]
+fn a_backup_of_mounted_drives_asks_first() {
+    let mut app = App::new(Arc::new(DemoBackend));
+    start_while_mounted(&mut app, &["/media/me/Daten"]);
+    assert_eq!(app.dialog, Some(Dialog::Unmount));
+    assert!(app.job.is_none(), "nothing starts before the answer");
+    let waiting = app.waiting.take().expect("waiting");
+    assert!(waiting.refusal().is_none());
+    let crate::job::JobSpec::Backup { steps, .. } = waiting.agreed() else {
+        panic!("not a backup");
+    };
+    assert_eq!(steps[0].unmount, ["/media/me/Daten"]);
+
+    // With nothing mounted the job starts at once.
+    let mut app = App::new(Arc::new(DemoBackend));
+    start_while_mounted(&mut app, &[]);
+    assert_eq!(app.dialog, None);
+    assert!(app.job.is_some());
+}
+
+#[test]
+fn the_running_system_and_the_target_are_not_offered_for_unmounting() {
+    let mut app = App::new(Arc::new(DemoBackend));
+    start_while_mounted(&mut app, &["/media/me/Daten", "/"]);
+    assert!(app.waiting.as_ref().expect("waiting").refusal().is_some());
+
+    // The image would be written to a drive that has to go.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let real = dir.path().canonicalize().expect("real path");
+    let mut app = App::new(Arc::new(DemoBackend));
+    start_while_mounted(&mut app, &["/media/me/Daten"]);
+    let mut waiting = app.waiting.take().expect("waiting");
+    waiting.mounted[0][0].at = real.to_string_lossy().into_owned();
+    let crate::job::JobSpec::Backup { steps, .. } = &mut waiting.spec else {
+        panic!("not a backup");
+    };
+    steps[0].image = real.join("image.dsna");
+    assert!(waiting.refusal().is_some());
 }

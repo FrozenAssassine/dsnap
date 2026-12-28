@@ -8,9 +8,10 @@
 use crate::job::{JobHandle, JobSpec};
 use dsnap_core::extract::FileVolume;
 use dsnap_core::mount;
-use dsnap_core::partitions::DiskLayout;
+use dsnap_core::partitions::{DiskLayout, PartitionId};
 use dsnap_core::platform::disks::Disk;
 use dsnap_core::platform::Place;
+use dsnap_core::unmount::Mounted;
 use std::path::{Path, PathBuf};
 
 /// What an image says about itself, read when it is opened.
@@ -94,6 +95,9 @@ pub trait Backend: Send + Sync {
     /// Size of an existing file, `None` if there is none.
     fn file_len(&self, path: &Path) -> Option<u64>;
     fn start(&self, spec: JobSpec) -> JobHandle;
+    /// The mounted file systems a backup of `source` cannot read through, so
+    /// that they have to be unmounted first. Linux only.
+    fn mounts_in_the_way(&self, source: &str, partitions: Option<&[PartitionId]>) -> Vec<Mounted>;
     fn open_folder(&self, dir: &Path);
     fn pick_image(&self, save: bool, name: &str) -> Option<PathBuf>;
     /// An image to look into: one of dsnap or of Drive Snapshot.

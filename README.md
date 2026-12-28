@@ -121,6 +121,7 @@ an image file. `IMAGE` may contain placeholders (see below).
 | `-T, --verify-after` | Re-read and check the image after writing it. |
 | `--no-vss` | Read the volume directly instead of taking a shadow copy (Linux: an LVM snapshot). |
 | `--require-vss` | Always take a shadow copy or snapshot, even of an unmounted source; fail if the source cannot have one. |
+| `--unmount` | Linux: unmount what is in the way, and mount it again once the image is written (see [Linux: LVM snapshots](#linux-lvm-snapshots)). |
 | `--snapshot-size <SIZE>` | Linux: room for changes while the LVM snapshot is read. Default a fifth of the volume, limited by the free space of the group. |
 | `--vss-no-writers` | Do not involve VSS writers (crash-consistent only). |
 | `--exclude <PATTERN>` | Leave files out, see [below](#leaving-files-out). Repeat it for more. |
@@ -695,6 +696,15 @@ needed.
   mounted, unless `--no-vss` is given. Partitions left out (`--partitions`, or
   not ticked in the interface) may stay mounted: for one partition of a disk,
   only that one has to be unmounted.
+* `dsnap` can unmount them itself: the interface asks before a backup, and
+  `dsnap backup --unmount` does it on the command line. They are mounted again
+  as soon as the image is written (before it is checked), also when the backup
+  fails or is stopped. What a desktop mounted is handed back to it (udisks 2.10
+  or newer); else `mount` is called with the options it had. Nothing is forced:
+  a drive with files open stops the backup, and what was already unmounted
+  comes back. The running system, bind mounts and a drive that holds the
+  target folder are never unmounted. A `dsnap` that is killed outright leaves
+  them unmounted.
 * Btrfs on LVM works, but an image of Btrfs, restored next to the original,
   has the same UUID. Do not mount one while the other is there.
 * A snapshot of a mounted **XFS** has an open log, so it is read in full.
@@ -799,7 +809,7 @@ invented disks and does nothing.
 
 Schedules, rotation, upload, clone, merging, key files and taking out single files are on the command line only.
 
-> **How far this is proven:** 51 tests cover the choices, the jobs against
+> **How far this is proven:** 53 tests cover the choices, the jobs against
 > files, clicks on a disk, and the drawing of every page with invented disks.
 > Backing up and restoring real or virtual disks *through the interface* has not
 > been tried; the engine below it is the one the VHDX runs used.
@@ -835,14 +845,14 @@ On a test machine, `DSNAP_VIRTUAL_ONLY=1` makes `dsnap` refuse to write to any
 device that is not a virtual disk (a VHD or VHDX on Windows, a loop device on
 Linux). It is a safety net for test runs, not a security boundary.
 
-432 tests on Windows, 419 on Linux. Only on Windows (27): thirteen shadow-copy tests,
+436 tests on Windows, 425 on Linux. Only on Windows (27): thirteen shadow-copy tests,
 four about device paths, locked volumes and virtual disks, one that keeps a partition table
 off a volume, two about names and compression only Windows knows, six about mounting with WinFsp, and one that has
 the Task Scheduler check the task definitions; only on Linux: eight tests of the LVM snapshot logic against
 stand-in commands, two telling disk names from partition and device-mapper
 names, one reading mount points with blanks, one pinning mounted file systems
-on their partitions, one reading drive names as udev notes them, and one that
-mounts through the program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
+on their partitions, one reading drive names as udev notes them, two about mounting
+unmounted file systems again, and one that mounts through the program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
 on both sides.) The engine's source and target are an abstraction over "a
 thing with bytes at offsets", so the whole test suite runs against ordinary
 files — **no test can touch a real disk**, which for a disk imager is a

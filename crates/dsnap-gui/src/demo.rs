@@ -7,9 +7,11 @@ use crate::backend::{Backend, Drive, ImageEntry, ImageInfo, InfoError, Opening, 
 use crate::job::{self, JobHandle, JobSpec, Outcome, Report, Step, Update};
 use dsnap_core::extract::FileVolume;
 use dsnap_core::mount;
+use dsnap_core::partitions::PartitionId;
 use dsnap_core::partitions::{DiskLayout, PartitionInfo};
 use dsnap_core::platform::disks::{Disk, DiskPartition, VolumeInfo};
 use dsnap_core::platform::{DiskExtent, Place};
+use dsnap_core::unmount::Mounted;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -17,6 +19,10 @@ use std::time::Duration;
 thread_local! {
     /// Whether the demo claims administrator rights, for the pictures.
     pub static ELEVATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Where the demo claims its sources are mounted, for the question about
+    /// unmounting them. Nowhere when empty.
+    pub static MOUNTED: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
 const MIB: u64 = 1 << 20;
@@ -450,6 +456,22 @@ pub fn demo_place(path: &Path) -> Place {
     }
 }
 
+#[cfg(test)]
+fn demo_mounted(at: &str) -> Mounted {
+    let label = at.rsplit('/').next().filter(|n| !n.is_empty());
+    Mounted {
+        device: "/dev/sdb1".into(),
+        at: at.into(),
+        label: label.map(str::to_string),
+        fs_type: "ext4".into(),
+        options: "rw".into(),
+        super_options: "rw".into(),
+        root: "/".into(),
+        uid: 0,
+        gid: 0,
+    }
+}
+
 /// A backend for `--demo` and the rendered pictures.
 pub struct DemoBackend;
 
@@ -464,6 +486,17 @@ impl Backend for DemoBackend {
 
     fn place_of(&self, path: &Path) -> Place {
         demo_place(path)
+    }
+
+    fn mounts_in_the_way(
+        &self,
+        _source: &str,
+        _partitions: Option<&[PartitionId]>,
+    ) -> Vec<Mounted> {
+        #[cfg(test)]
+        return MOUNTED.with_borrow(|at| at.iter().map(|at| demo_mounted(at)).collect());
+        #[cfg(not(test))]
+        Vec::new()
     }
 
     fn can_read_disks(&self) -> bool {

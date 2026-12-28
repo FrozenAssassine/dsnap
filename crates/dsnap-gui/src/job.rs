@@ -5,9 +5,10 @@
 //! and the demo backend never reaches it. The interface only sees
 //! [`Update`]s coming in over a channel.
 
-use dsnap_core::backup::{backup, BackupOptions, Progress};
+use dsnap_core::backup::{backup, BackupOptions, ParentSource, Progress};
 use dsnap_core::error::Error as CoreError;
 use dsnap_core::restore::{restore, RestoreOptions};
+use dsnap_core::unmount;
 use dsnap_core::verify::{self, VerifyReport};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -39,6 +40,8 @@ pub struct BackupStep {
     pub bytes_total: u64,
     /// Checked after writing, with the parent when it is differential.
     pub verify_parent: Option<PathBuf>,
+    /// Mount points the user agreed to have unmounted while this is read.
+    pub unmount: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -419,24 +422,68 @@ fn backup_step(
         step.source,
         step.image.display()
     )));
+    let mut away = None;
+    if !step.unmount.is_empty() {
+        let parent = match &step.opts.parent {
+            Some(ParentSource::Image(p) | ParentSource::Hashes(p)) => Some(p.as_path()),
+            None => None,
+        };
+        let needed: Vec<&Path> = std::iter::once(step.image.as_path())
+            .chain(parent)
+            .collect();
+        match unmount::take_away(
+            &step.source,
+            step.opts.partitions.as_deref(),
+            Some(&step.unmount),
+            &needed,
+        ) {
+            Ok(taken) => {
+                for m in taken.mounts() {
+                    let _ = tx.send(Update::Log(format!("Unmounted {}", m.describe())));
+                }
+                away = Some(taken);
+            }
+            Err(e) => return Outcome::Failed(e.to_string()),
+        }
+    }
     let mut cb = reporter(tx, cancel, step.bytes_total);
-    let r = match backup(&step.source, &step.image, &step.opts, &mut cb) {
+    let written = backup(&step.source, &step.image, &step.opts, &mut cb);
+    // Mounted again whatever came of it, and before the image is checked.
+    let mut left = Vec::new();
+    if let Some(a) = &mut away {
+        let count = a.mounts().len();
+        left = a.restore();
+        if left.is_empty() && count > 0 {
+            let _ = tx.send(Update::Log("Mounted again".into()));
+        }
+    }
+    let r = match written {
         Ok(r) => r,
         Err(CoreError::Cancelled) => {
-            return Outcome::Cancelled {
-                note: format!(
-                    "Stopped while writing {}. The partial image was removed.",
-                    step.image.display()
-                ),
+            let mut note = format!(
+                "Stopped while writing {}. The partial image was removed.",
+                step.image.display()
+            );
+            for problem in &left {
+                note.push(' ');
+                note.push_str(problem);
             }
+            return Outcome::Cancelled { note };
         }
-        Err(e) => return Outcome::Failed(e.to_string()),
+        Err(e) => {
+            let mut why = e.to_string();
+            for problem in &left {
+                why.push('\n');
+                why.push_str(problem);
+            }
+            return Outcome::Failed(why);
+        }
     };
     let report = Report {
         files: r.parts.clone(),
         bytes_stored: r.stored_bytes,
         source_size: r.source_size,
-        warnings: r.warnings.clone(),
+        warnings: left.into_iter().chain(r.warnings.iter().cloned()).collect(),
         changes: r
             .snapshot_volumes
             .iter()
@@ -682,6 +729,7 @@ mod e2e {
                 opts,
                 bytes_total: 0,
                 verify_parent: None,
+                unmount: Vec::new(),
             }],
             verify_after: true,
         }))

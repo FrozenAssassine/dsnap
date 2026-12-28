@@ -347,6 +347,7 @@ impl BackupPage {
                                     .get(&job.disk_id)
                                     .filter(|_| opts.differential)
                                     .cloned(),
+                                unmount: Vec::new(),
                             }
                         })
                         .collect();
