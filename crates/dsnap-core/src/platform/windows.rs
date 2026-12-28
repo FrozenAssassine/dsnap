@@ -1346,6 +1346,11 @@ pub fn relaunch_elevated() -> Result<()> {
 mod list_disks;
 pub use list_disks::list_disks;
 
+/// Only Unix has directories that must be opened up for another user.
+pub fn let_pass(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

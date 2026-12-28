@@ -394,6 +394,8 @@ for ext2/3/4: optional, with [WinFsp](https://github.com/winfsp/winfsp)
 `dsnap` uses it by itself where it is installed.
 
 **Linux** uses FUSE: `fusermount3` from the package `fuse3`, or root.
+The files are only for who mounts. Under `sudo` (or `pkexec`) that is the user who
+typed it, so that their file manager can copy them; root can read them too.
 
 With WinFsp and FUSE the file systems and limits are those of `ls` and `extract`: no XFS, Btrfs or
 volume stored encrypted by BitLocker, and links do not open on Windows. In every case, what the
@@ -845,14 +847,15 @@ On a test machine, `DSNAP_VIRTUAL_ONLY=1` makes `dsnap` refuse to write to any
 device that is not a virtual disk (a VHD or VHDX on Windows, a loop device on
 Linux). It is a safety net for test runs, not a security boundary.
 
-436 tests on Windows, 425 on Linux. Only on Windows (27): thirteen shadow-copy tests,
+436 tests on Windows, 426 on Linux. Only on Windows (27): thirteen shadow-copy tests,
 four about device paths, locked volumes and virtual disks, one that keeps a partition table
 off a volume, two about names and compression only Windows knows, six about mounting with WinFsp, and one that has
 the Task Scheduler check the task definitions; only on Linux: eight tests of the LVM snapshot logic against
 stand-in commands, two telling disk names from partition and device-mapper
 names, one reading mount points with blanks, one pinning mounted file systems
 on their partitions, one reading drive names as udev notes them, two about mounting
-unmounted file systems again, and one that mounts through the program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
+unmounted file systems again, one telling who is behind `sudo` for a mounted image, and one that mounts through
+the program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
 on both sides.) The engine's source and target are an abstraction over "a
 thing with bytes at offsets", so the whole test suite runs against ordinary
 files — **no test can touch a real disk**, which for a disk imager is a

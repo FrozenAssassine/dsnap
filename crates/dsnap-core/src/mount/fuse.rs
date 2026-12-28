@@ -70,10 +70,14 @@ impl Fs {
             ctime: t,
             crtime: t,
             kind: type_of(&e.kind),
+            // A copy takes these along: its owner can change it, and if root
+            // made it, the user can still read it. The mount is read-only
+            // whatever they say, and the folder it is in keeps others out.
             perm: match e.kind {
-                NodeKind::Dir => 0o555,
+                _ if e.id == fuser::FUSE_ROOT_ID => 0o700,
+                NodeKind::Dir => 0o755,
                 NodeKind::Link(_) => 0o777,
-                _ => 0o444,
+                _ => 0o644,
             },
             nlink: 1,
             uid: self.uid,
@@ -203,8 +207,20 @@ impl Mounted {
     }
 }
 
+/// Who is behind a process that runs as root: the user who called `sudo` or
+/// `pkexec`, with their group where it is told. `env` reads a variable.
+fn behind(env: impl Fn(&str) -> Option<String>) -> Option<(u32, u32)> {
+    let number = |name: &str| env(name)?.parse::<u32>().ok();
+    let uid = number("SUDO_UID")
+        .or_else(|| number("PKEXEC_UID"))
+        .filter(|&u| u != 0)?;
+    // The group gets no rights here, so any will do.
+    Some((uid, number("SUDO_GID").unwrap_or(uid)))
+}
+
 /// Show the files of an image below `point`, an empty directory. Only the
-/// user who mounts it can look in.
+/// user who mounts it can look in; under `sudo`, that is the user who typed
+/// it, so that their file manager can read the files.
 pub fn mount(
     img: ImageReader,
     partition: Option<u32>,
@@ -226,19 +242,29 @@ pub fn mount(
     }
     let point = point.canonicalize()?;
     let files = Browser::open(img, partition, report)?;
+    // SAFETY: neither call can fail or touches memory.
+    let (euid, egid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let user = (euid == 0)
+        .then(|| behind(|name| std::env::var(name).ok()))
+        .flatten();
+    let (uid, gid) = user.unwrap_or((euid, egid));
     let fs = Fs {
         files: files.clone(),
-        // SAFETY: neither call can fail or touches memory.
-        uid: unsafe { libc::geteuid() },
-        gid: unsafe { libc::getegid() },
+        uid,
+        gid,
     };
-    let options = [
+    let mut options = vec![
         MountOption::RO,
         MountOption::NoSuid,
         MountOption::NoDev,
         MountOption::FSName("dsnap".into()),
         MountOption::Subtype("dsnap".into()),
     ];
+    if user.is_some() {
+        // Others may reach the files then, and the kernel decides by the
+        // owner and the mode which of them that is.
+        options.extend([MountOption::AllowOther, MountOption::DefaultPermissions]);
+    }
     let session = fuser::spawn_mount2(fs, &point, &options).map_err(|e| {
         let hint = if !Path::new("/dev/fuse").exists() {
             ". There is no /dev/fuse: load the module with `modprobe fuse`"
@@ -254,4 +280,25 @@ pub fn mount(
         point,
         files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::behind;
+
+    #[test]
+    fn under_sudo_the_files_belong_to_who_typed_it() {
+        let env = |set: &'static [(&str, &str)]| {
+            move |name: &str| {
+                set.iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let sudo = env(&[("SUDO_UID", "1000"), ("SUDO_GID", "1001")]);
+        assert_eq!(behind(sudo), Some((1000, 1001)));
+        assert_eq!(behind(env(&[("PKEXEC_UID", "1000")])), Some((1000, 1000)));
+        assert_eq!(behind(env(&[("SUDO_UID", "0"), ("SUDO_GID", "0")])), None);
+        assert_eq!(behind(env(&[])), None);
+    }
 }
