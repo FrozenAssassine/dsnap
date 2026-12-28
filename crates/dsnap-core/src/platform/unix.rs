@@ -504,6 +504,20 @@ pub fn snapshot_available() -> bool {
     false
 }
 
+/// Let everyone through the directory `dir`, to what is mounted below it.
+/// Under `sudo` the user's file manager has to get there, whatever root's
+/// umask says.
+pub fn let_pass(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    // Through a handle, and never through a link: the folder around it may be
+    // the user's.
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)?
+        .set_permissions(std::fs::Permissions::from_mode(0o755))
+}
+
 /// Whether this process may read raw block devices.
 pub fn can_read_raw_devices() -> bool {
     // SAFETY: geteuid takes no arguments and cannot fail.

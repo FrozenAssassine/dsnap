@@ -74,7 +74,11 @@ fn new_mount_point() -> std::io::Result<Option<PathBuf>> {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(std::env::temp_dir, PathBuf::from)
         .join(format!("dsnap-{}", std::process::id()));
-    std::fs::create_dir_all(&base)?;
+    match std::fs::create_dir(&base) {
+        Ok(()) => platform::let_pass(&base)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
     for n in 1.. {
         let p = base.join(n.to_string());
         match std::fs::create_dir(&p) {
