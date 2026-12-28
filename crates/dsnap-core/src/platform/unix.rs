@@ -133,7 +133,7 @@ struct Mount {
 }
 
 /// `/proc/mounts` writes blanks and backslashes as three octal digits.
-fn unescape(field: &str) -> String {
+pub(crate) fn unescape(field: &str) -> String {
     let b = field.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -181,7 +181,7 @@ fn device_of(sys: &Path) -> Option<u64> {
 
 /// The devices that sit on `dev`: its partitions, and whatever is stacked on
 /// it or on them (LVM volumes, RAID arrays, encrypted mappings).
-fn devices_on(dev: u64) -> Vec<u64> {
+pub(crate) fn devices_on(dev: u64) -> Vec<u64> {
     let mut found = Vec::new();
     let mut todo = vec![dev];
     while let Some(d) = todo.pop() {
@@ -228,7 +228,7 @@ pub fn mounted_above(path: &Path) -> Vec<String> {
 }
 
 /// A part of a disk, as `(start, len)` in bytes.
-type Extent = (u64, u64);
+pub(crate) type Extent = (u64, u64);
 
 /// What is mounted on the disk `path` names, for example `/dev/sda1` and
 /// `/dev/sda2` when asked about `/dev/sda`, each with the partition it sits on.
@@ -256,7 +256,7 @@ pub fn mounted_extents_on_disk(path: &Path) -> Vec<(String, Option<Extent>)> {
 /// The partitions of a disk, each with the devices that are it or sit on it.
 /// One whose place cannot be read is left out, so that what is mounted on it
 /// counts as anywhere on the disk.
-fn partitions_of(dev: u64) -> Vec<(Extent, Vec<u64>)> {
+pub(crate) fn partitions_of(dev: u64) -> Vec<(Extent, Vec<u64>)> {
     // `start` and `size` are in units of 512 bytes whatever the sector size.
     fn bytes(sys: &Path, name: &str) -> Option<u64> {
         let text = std::fs::read_to_string(sys.join(name)).ok()?;
@@ -279,7 +279,7 @@ fn partitions_of(dev: u64) -> Vec<(Extent, Vec<u64>)> {
 
 /// The devices of the Btrfs that `dev` belongs to. The mount table names only
 /// one of them.
-fn btrfs_members(dev: u64) -> Vec<u64> {
+pub(crate) fn btrfs_members(dev: u64) -> Vec<u64> {
     for fs in std::fs::read_dir("/sys/fs/btrfs")
         .into_iter()
         .flatten()
@@ -300,7 +300,7 @@ fn btrfs_members(dev: u64) -> Vec<u64> {
 
 /// `mounts`: each a name and the devices it is made of. `on_disk`: every
 /// device that sits on the disk. `partitions`: from [`partitions_of`].
-fn pin(
+pub(crate) fn pin(
     mounts: &[(String, Vec<u64>)],
     on_disk: &[u64],
     partitions: &[(Extent, Vec<u64>)],
@@ -519,6 +519,7 @@ pub fn relaunch_elevated() -> Result<()> {
 }
 
 mod list_disks;
+pub(crate) use list_disks::label_of;
 pub use list_disks::list_disks;
 
 #[cfg(test)]

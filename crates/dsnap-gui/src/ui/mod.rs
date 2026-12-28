@@ -17,7 +17,9 @@ mod render;
 
 use crate::backend::Backend;
 use crate::job::{JobSpec, Phase};
+use dsnap_core::backup::ParentSource;
 use dsnap_core::platform::disks::Disk;
+use dsnap_core::unmount::{self, Mounted, Stays};
 use eframe::egui::{self, Rounding};
 use job_view::{ActiveJob, Kind};
 use std::sync::Arc;
@@ -71,6 +73,87 @@ pub enum Dialog {
     Close,
     /// Stop was pressed during a restore.
     StopRestore,
+    /// A backup needs mounted drives to be unmounted.
+    Unmount,
+}
+
+/// A backup that waits for the word to unmount what is in its way.
+pub struct Waiting {
+    spec: JobSpec,
+    /// What is in the way of each step.
+    mounted: Vec<Vec<Mounted>>,
+}
+
+impl Waiting {
+    /// Every mount point that is to go, once each.
+    fn all(&self) -> Vec<Mounted> {
+        let mut all: Vec<Mounted> = Vec::new();
+        for m in self.mounted.iter().flatten() {
+            if !all.iter().any(|have| have.at == m.at) {
+                all.push(m.clone());
+            }
+        }
+        all
+    }
+
+    /// Why dsnap will not unmount them, if it will not.
+    fn refusal(&self) -> Option<String> {
+        let all = self.all();
+        if let Some(m) = all.iter().find(|m| m.stays() == Some(Stays::System)) {
+            return Some(format!(
+                "{}\n{}",
+                drive_line(m),
+                crate::i18n::tr(
+                    "gehört zum laufenden System und lässt sich nicht aushängen. Sichern Sie diese Festplatte von einem Live-USB-Stick aus.",
+                    "belongs to the running system and cannot be unmounted. Back this disk up from a live USB stick.",
+                )
+            ));
+        }
+        if let Some(m) = all.iter().find(|m| m.stays() == Some(Stays::Bind)) {
+            return Some(format!(
+                "{}\n{}",
+                drive_line(m),
+                crate::i18n::tr(
+                    "ist ein Ordner eines Dateisystems, das auch woanders eingehängt ist. Hängen Sie es selbst aus.",
+                    "is a folder of a file system that is mounted elsewhere too. Unmount it yourself.",
+                )
+            ));
+        }
+        let JobSpec::Backup { steps, .. } = &self.spec else {
+            return None;
+        };
+        for step in steps {
+            let parent = match &step.opts.parent {
+                Some(ParentSource::Image(p) | ParentSource::Hashes(p)) => Some(p),
+                None => None,
+            };
+            for path in std::iter::once(&step.image).chain(parent) {
+                if let Some(m) = unmount::holding(&all, path) {
+                    return Some(format!(
+                        "{}\n{}\n{}",
+                        path.display(),
+                        crate::i18n::tr(
+                            "liegt auf diesem Laufwerk, das dafür ausgehängt werden müsste:",
+                            "lies on this drive, which would have to be unmounted:",
+                        ),
+                        drive_line(m),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// The backup, with each step told what it may unmount.
+    fn agreed(self) -> JobSpec {
+        let mut spec = self.spec;
+        if let JobSpec::Backup { steps, .. } = &mut spec {
+            for (step, mounted) in steps.iter_mut().zip(self.mounted) {
+                step.unmount = mounted.into_iter().map(|m| m.at).collect();
+            }
+        }
+        spec
+    }
 }
 
 pub struct App {
@@ -86,6 +169,8 @@ pub struct App {
     pub mount: mount_page::MountPage,
     pub job: Option<ActiveJob>,
     pub dialog: Option<Dialog>,
+    /// Set while the question about unmounting is open.
+    pub waiting: Option<Waiting>,
     /// The window is closing once the running job has stopped.
     pub closing: bool,
     /// Set when the user chose to stop; the close command follows the job.
@@ -111,6 +196,7 @@ impl App {
             mount: mount_page::MountPage::default(),
             job: None,
             dialog: None,
+            waiting: None,
             closing: false,
             elevate_error: None,
             reload: None,
@@ -127,6 +213,25 @@ impl App {
         let kind = Kind::of(&spec);
         let handle = self.backend.start(spec);
         self.job = Some(ActiveJob::new(kind, handle));
+    }
+
+    /// Start what a page asked for, after asking about mounted drives.
+    fn start_or_ask(&mut self, spec: JobSpec) {
+        if let JobSpec::Backup { steps, .. } = &spec {
+            let mounted: Vec<Vec<Mounted>> = steps
+                .iter()
+                .map(|s| {
+                    self.backend
+                        .mounts_in_the_way(&s.source, s.opts.partitions.as_deref())
+                })
+                .collect();
+            if mounted.iter().any(|m| !m.is_empty()) {
+                self.waiting = Some(Waiting { spec, mounted });
+                self.dialog = Some(Dialog::Unmount);
+                return;
+            }
+        }
+        self.start(spec);
     }
 
     /// One frame of the window.
@@ -166,7 +271,7 @@ impl App {
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.set_height(NAV_H);
-                        ui.label(bold("dsnap", 18.0));
+                        name_and_version(ui, &p);
                         if backend.is_demo() {
                             widgets::badge(ui, &p, "DEMO");
                         }
@@ -303,7 +408,7 @@ impl App {
         }
         if let Some(i) = intent {
             match i {
-                Intent::Start(spec) => self.start(*spec),
+                Intent::Start(spec) => self.start_or_ask(*spec),
                 Intent::Reload => {
                     if self.reload.is_none() && !self.running() {
                         let b = self.backend.clone();
@@ -404,6 +509,7 @@ impl App {
             )
             .show(ctx, |ui| {
                 let (title, body, yes, no) = match dialog {
+                    Dialog::Unmount => unmount_question(self.waiting.as_ref()),
                     Dialog::Close => (
                         crate::i18n::tr("Vorgang läuft", "A job is running"),
                         match kind {
@@ -423,8 +529,9 @@ impl App {
                                 "Der Vorgang wird abgebrochen. Nichts am Quellmedium wird verändert.",
                                 "The job is stopped. The source is not changed.",
                             ),
-                        },
-                        crate::i18n::tr("Abbrechen und schließen", "Stop and close"),
+                        }
+                        .into(),
+                        Some(crate::i18n::tr("Abbrechen und schließen", "Stop and close")),
                         crate::i18n::tr("Weiterarbeiten", "Keep working"),
                     ),
                     Dialog::StopRestore => (
@@ -439,8 +546,9 @@ impl App {
                                 "Das Ziel bleibt unverändert.",
                                 "The target stays unchanged.",
                             )
-                        },
-                        crate::i18n::tr("Abbrechen", "Stop"),
+                        }
+                        .into(),
+                        Some(crate::i18n::tr("Abbrechen", "Stop")),
                         crate::i18n::tr("Weiter", "Continue"),
                     ),
                 };
@@ -450,7 +558,7 @@ impl App {
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::primary(ui, &p, yes, true) {
+                        if yes.is_some_and(|yes| widgets::primary(ui, &p, yes, true)) {
                             answer = Some(true);
                         }
                         if ui.button(no).clicked() {
@@ -459,6 +567,16 @@ impl App {
                     });
                 });
             });
+        if dialog == Dialog::Unmount {
+            if let Some(yes) = answer {
+                self.dialog = None;
+                if let Some(waiting) = self.waiting.take().filter(|_| yes) {
+                    let spec = waiting.agreed();
+                    self.start(spec);
+                }
+            }
+            return;
+        }
         match answer {
             Some(true) => {
                 if let Some(j) = self.job.as_mut() {
@@ -475,12 +593,77 @@ impl App {
     }
 }
 
+/// A mounted drive for people: name, device and where it is.
+fn drive_line(m: &Mounted) -> String {
+    let at = crate::i18n::tr("unter", "at");
+    match &m.label {
+        Some(l) => format!("{l} ({}) {at} {}", m.device, m.at),
+        None => format!("{} {at} {}", m.device, m.at),
+    }
+}
+
+/// Title, text and buttons of the question about unmounting.
+fn unmount_question(
+    waiting: Option<&Waiting>,
+) -> (&'static str, String, Option<&'static str>, &'static str) {
+    use crate::i18n::tr;
+    let title = tr("Eingehängte Laufwerke", "Mounted drives");
+    if let Some(why) = waiting.and_then(Waiting::refusal) {
+        return (title, why, None, tr("Schließen", "Close"));
+    }
+    let list: Vec<String> = waiting
+        .map(Waiting::all)
+        .unwrap_or_default()
+        .iter()
+        .map(|m| format!("•  {}", drive_line(m)))
+        .collect();
+    let body = format!(
+        "{}\n\n{}\n\n{}",
+        tr(
+            "Zum Sichern müssen diese Laufwerke ausgehängt werden. Jetzt aushängen?",
+            "These drives have to be unmounted to be backed up. Unmount them now?",
+        ),
+        list.join("\n"),
+        tr(
+            "Sobald das Abbild geschrieben ist, hängt dsnap sie wieder ein. Schließen Sie vorher Programme und Fenster, die Dateien darauf offen haben.",
+            "dsnap mounts them again once the image is written. First close programs and windows that have files open there.",
+        ),
+    );
+    (
+        title,
+        body,
+        Some(tr("Aushängen und sichern", "Unmount and back up")),
+        tr("Abbrechen", "Cancel"),
+    )
+}
+
 /// Room below the last thing on a page, so that it does not end at the panel
 /// under it.
 const END_SPACE: f32 = 28.0;
 
 /// Height of the line with the pages.
 const NAV_H: f32 = 48.0;
+
+/// The name of the program, with the version above it.
+fn name_and_version(ui: &mut egui::Ui, p: &Palette) {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    let font = egui::FontId::proportional(10.5);
+    let small = ui.painter().layout_no_wrap(version.into(), font, p.weak);
+    let name = ui
+        .painter()
+        .layout_no_wrap("dsnap".into(), theme::bold_font(18.0), p.text);
+    let width = name.size().x.max(small.size().x);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, NAV_H), egui::Sense::hover());
+    let both = format!("dsnap {version}");
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &both));
+    // The two lines sit closer than their boxes would.
+    let tight = 3.0;
+    let top = rect.center().y - (small.size().y + name.size().y - tight) / 2.0;
+    let below = egui::pos2(rect.left(), top + small.size().y - tight);
+    ui.painter()
+        .galley(egui::pos2(rect.left(), top), small, p.weak);
+    ui.painter().galley(below, name, p.text);
+}
 
 /// The name of a page in the top line; the current one is underlined.
 fn tab(ui: &mut egui::Ui, p: &Palette, icon: Icon, text: &str, on: bool) -> bool {

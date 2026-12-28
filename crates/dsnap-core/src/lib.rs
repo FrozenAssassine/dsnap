@@ -37,6 +37,7 @@ pub mod salvage;
 pub mod sna;
 pub mod source;
 pub mod split;
+pub mod unmount;
 pub mod vars;
 pub mod verify;
 

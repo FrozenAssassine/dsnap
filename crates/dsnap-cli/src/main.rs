@@ -18,6 +18,7 @@ use dsnap_core::merge::{merge, MergeOptions};
 use dsnap_core::partitions::PartitionId;
 use dsnap_core::restore::{export_to_writer, restore, RestoreOptions, RestoreScope};
 use dsnap_core::rotate::{self, Series};
+use dsnap_core::unmount;
 use dsnap_core::{partitions, platform, vars, verify, Error};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::io::Write;
@@ -175,6 +176,11 @@ struct BackupArgs {
     /// these files are there with their size, but hold only zeros.
     #[arg(long, value_name = "PATTERN")]
     exclude: Vec<String>,
+
+    /// Linux: unmount the file systems that are in the way, and mount them
+    /// again when the image is written.
+    #[arg(long)]
+    unmount: bool,
 
     /// Of a whole disk, take only these partitions, separated by commas: drive
     /// letters (`C:`), devices, or numbers. The partition table is always in
@@ -969,8 +975,30 @@ fn make_image(cli: &Cli, a: &BackupArgs, base: Option<&Path>, made: &mut PathBuf
             }
             !interrupted()
         };
-        backup(&a.source, &image_path, &opts, &mut cb)
-            .with_context(|| format!("backing up {}", a.source))?
+        let mut away = None;
+        if a.unmount {
+            let parent = match &opts.parent {
+                Some(ParentSource::Image(p) | ParentSource::Hashes(p)) => Some(p.as_path()),
+                None => None,
+            };
+            let needed: Vec<&Path> = std::iter::once(image_path.as_path())
+                .chain(parent)
+                .collect();
+            let taken = unmount::take_away(&a.source, opts.partitions.as_deref(), None, &needed)?;
+            if !cli.quiet && !cli.json {
+                for m in taken.mounts() {
+                    eprintln!("Unmounted {} until the image is written", m.describe());
+                }
+            }
+            away = Some(taken);
+        }
+        let made = backup(&a.source, &image_path, &opts, &mut cb)
+            .with_context(|| format!("backing up {}", a.source));
+        // Mounted again whatever came of it, and before the image is checked.
+        for problem in away.iter_mut().flat_map(|a| a.restore()) {
+            eprintln!("warning: {problem}");
+        }
+        made?
     };
     if let Some(pb) = &pb {
         pb.finish_and_clear();

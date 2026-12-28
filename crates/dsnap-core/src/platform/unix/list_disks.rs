@@ -30,7 +30,7 @@ fn used_at(mount: &str) -> Option<u64> {
 
 /// The name of the file system on device `dev`, as udev noted it. Asking there
 /// needs no rights and also works for a volume that is not mounted.
-pub(super) fn label_of(dev: u64) -> Option<String> {
+pub(crate) fn label_of(dev: u64) -> Option<String> {
     let note = format!("/run/udev/data/b{}:{}", libc::major(dev), libc::minor(dev));
     label_in(&std::fs::read_to_string(note).ok()?)
 }
