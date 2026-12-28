@@ -42,6 +42,7 @@ impl CheckPage {
                 widgets::ImageForm {
                     image: &mut self.image_text,
                     parent: &mut self.parent_text,
+                    sna: false,
                     password: &mut self.password,
                     show: &mut self.show_pw,
                 },

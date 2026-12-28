@@ -7,8 +7,9 @@ volume block by block, skip the clusters the file system reports as free,
 compress and optionally encrypt the rest — with its own documented image
 format, a command line tool and a small desktop interface.
 
-It does **not** read `.sna` files from the original program. That format is
-undocumented and proprietary; `dsnap` reads and writes `.dsna`.
+`dsnap` writes its own images, `.dsna`. Images made by the original program
+(`.sna`) can be **mounted and browsed**, and nothing else: see
+[Images of Drive Snapshot](#images-of-drive-snapshot-sna).
 
 ```
 dsnap backup  C:  D:\backup\$computername-$disk-$date.dsna -T
@@ -408,6 +409,40 @@ image does not hold (left out, or unreadable at backup time) is a read error, ne
 > NTFS, FAT12/16/32, exFAT, ext2 and ext4 were mounted and every file compared
 > with its checksum.
 
+### Images of Drive Snapshot (`.sna`)
+
+```
+dsnap mount   C-Drive.sna Z:                  as a drive, see above
+dsnap ls      C-Drive.sna [PATH] [-r]
+dsnap extract C-Drive.sna <PATH> <DEST>
+dsnap info    C-Drive.sna
+```
+
+In the interface they can be chosen on the page "As a drive". They are read
+only: there is no restoring, verifying, comparing, merging or exporting them,
+and `dsnap` writes none. For that, use the original program.
+
+* One `.sna` holds one volume. A backup of a whole disk is one file per partition.
+* A split image is opened by its `.sna`; the `.sn1`, `.sn2`, … lie beside it.
+* A differential image needs its full image. It is looked for in the same
+  folder, by name or else by the time it was made; `--parent` names it.
+* An encrypted image takes the password options of `ls`. A differential one
+  and its full image must have the same password.
+* Each stored block carries a checksum, which is checked when the block is
+  read. A damaged or missing piece is an error, not zeros. What the image never
+  stored (free space) reads as zeros.
+* Not read: images encrypted with a public key or key file, and any kind of
+  chunk or block this reader does not know. It says so and stops.
+
+The format is not published. It was worked out by disassembling the original
+program; no code of it is included. The reader was tried on images made with
+Drive Snapshot 1.48 (32-bit, May 2020)
+in a virtual machine: NTFS (4 KiB and 64 KiB clusters), FAT12/16/32, exFAT, a
+volume with data beyond 4 GiB, split, differential (of NTFS) and encrypted
+images. Images of other versions of the program have not been tried, nor
+differential images of FAT or exFAT volumes. Mounting as a drive was tried in the
+virtual machine, with the files read from the drive compared by SHA-256.
+
 ### Everything else
 
 ```
@@ -460,7 +495,7 @@ dsnap original --print C: X:\$disk.sna -L0 -T        only show the dsnap command
 | `HD1:*` | the whole disk in **one** image |
 | `-W`, `-Go`/`-Gm`/`-Gx`, `--UseVSS`, `--AllWriters` | nothing to do |
 | `snapshot img.sna D:` (restore) | refused, with the `dsnap restore` command to type |
-| `snapshot img.sna Z: -V` (mount) | `dsnap mount img.dsna Z:`, see [An image as a drive](#an-image-as-a-drive) |
+| `snapshot img.sna Z: -V`, `-VM`, `-VQ` (mount) | `dsnap mount img.sna Z:`, see [Images of Drive Snapshot](#images-of-drive-snapshot-sna) |
 
 Anything else (`-R`, `C:+D:`, `--FastDiff`, …) is an error rather than a guess.
 
@@ -769,8 +804,8 @@ Schedules, rotation, upload, clone, merging, key files and taking out single fil
 
 Stated plainly, because these are things the original tool offers:
 
-* **No `.sna` compatibility.** Images from the original program cannot be
-  read.
+* **`.sna` images are only for looking into.** They cannot be restored,
+  verified or written, see [Images of Drive Snapshot](#images-of-drive-snapshot-sna).
 * **No writing to a mounted image.** On Linux only its files are shown, not the disk; `dsnap export`
   writes a plain raw image, for `mount -o loop,ro`.
 * **No restoring the running system volume.** Windows will not let you,
@@ -794,7 +829,7 @@ On a test machine, `DSNAP_VIRTUAL_ONLY=1` makes `dsnap` refuse to write to any
 device that is not a virtual disk (a VHD or VHDX on Windows, a loop device on
 Linux). It is a safety net for test runs, not a security boundary.
 
-413 tests on Windows, 398 on Linux. Only on Windows (27): thirteen shadow-copy tests,
+429 tests on Windows, 414 on Linux. Only on Windows (27): thirteen shadow-copy tests,
 four about device paths, locked volumes and virtual disks, one that keeps a partition table
 off a volume, two about names and compression only Windows knows, six about mounting with WinFsp, and one that has
 the Task Scheduler check the task definitions; only on Linux: eight tests of the LVM snapshot logic against

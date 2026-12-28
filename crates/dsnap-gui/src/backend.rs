@@ -96,6 +96,8 @@ pub trait Backend: Send + Sync {
     fn start(&self, spec: JobSpec) -> JobHandle;
     fn open_folder(&self, dir: &Path);
     fn pick_image(&self, save: bool, name: &str) -> Option<PathBuf>;
+    /// An image to look into: one of dsnap or of Drive Snapshot.
+    fn pick_browsable(&self) -> Option<PathBuf>;
     fn pick_folder(&self, start: Option<&Path>) -> Option<PathBuf>;
     fn stamp(&self) -> Stamp;
     /// Whether images can be shown as drives; if not, what is missing.

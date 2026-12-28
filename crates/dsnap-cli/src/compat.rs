@@ -10,6 +10,7 @@ pub fn translate(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     let mut switches: Vec<String> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut test = false;
+    let mut view = false;
     let mut create_dir = false;
     let mut log = None;
     let mut it = args.iter();
@@ -57,6 +58,8 @@ pub fn translate(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
             create_dir = true;
         } else if lower == "-t" {
             test = true;
+        } else if ["-v", "-vm", "-vq"].contains(&lower.as_str()) {
+            view = true;
         } else if lower == "-w" {
             // dsnap never waits for a key.
         } else if ["-g", "-go", "-gm", "-gx"].contains(&lower.as_str()) {
@@ -88,10 +91,19 @@ pub fn translate(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     };
     let old = |s: &str| -> Result<()> {
         if s.to_lowercase().ends_with(".sna") {
-            bail!("{s}: images of Drive Snapshot cannot be read by dsnap");
+            bail!(
+                "{s}: dsnap can only mount and browse images of Drive Snapshot \
+                 (dsnap mount, ls, extract, info)"
+            );
         }
         Ok(())
     };
+    if view {
+        if test || create_dir {
+            bail!("-T and --CreateDir have no meaning when an image is mounted");
+        }
+        return mount(&places, switches, notes, log);
+    }
     let mut out = match places[..] {
         [source, image] if !is_image(source) => {
             if source.contains('+') {
@@ -141,6 +153,32 @@ pub fn translate(args: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     Ok((out, notes))
 }
 
+/// `image drive: -V`: show the image as a drive. The one thing dsnap does with
+/// an image of Drive Snapshot.
+fn mount(
+    places: &[&str],
+    switches: Vec<String>,
+    mut notes: Vec<String>,
+    log: Option<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let (image, point) = match *places {
+        [image] => (image, None),
+        [image, point] => (image, Some(point)),
+        _ => bail!("expected an image and a drive, as in: X:\\C-Drive.sna Z: -V"),
+    };
+    if let Some(s) = switches.iter().find(|s| !s.starts_with("--password=")) {
+        bail!("{s} has no meaning when an image is mounted");
+    }
+    notes.push("the drive stays until this program is ended with Ctrl+C".into());
+    let mut out = vec!["mount".to_string(), image.into()];
+    out.extend(point.map(String::from));
+    out.extend(switches);
+    if let Some(l) = log {
+        out.splice(0..0, ["--log".to_string(), l]);
+    }
+    Ok((out, notes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,6 +214,12 @@ mod tests {
                 r"--quiet backup C: X:\d.dsna --diff-hashes X:\full.dsna.dsh",
             ),
             (r"x:\image.dsna -T", r"--quiet verify x:\image.dsna"),
+            (r"X:\C-Drive.sna Z: -V", r"mount X:\C-Drive.sna Z:"),
+            (
+                r"X:\C-Drive.sna Z: -VM -PW=Se",
+                r"mount X:\C-Drive.sna Z: --password=Se",
+            ),
+            (r"X:\C-Drive.sna -VQ", r"mount X:\C-Drive.sna"),
         ] {
             assert_eq!(t(from).unwrap(), to);
         }
@@ -186,7 +230,10 @@ mod tests {
         for bad in [
             r"X:\D-Drive.dsna D:",
             r"X:\D-Drive.sna D:",
-            r"X:\C-Drive.sna Z: -V",
+            r"X:\C-Drive.sna Z: -V -T",
+            r"X:\C-Drive.sna Z: -V --CreateDir",
+            r"X:\C-Drive.sna Z: -V -L0",
+            r"a.sna b.sna Z: -V",
             r"C:+D: \\Server\$disk.sna",
             r"C: X:\d.sna -hC.hsh",
             r"C: X:\d.sna -R",

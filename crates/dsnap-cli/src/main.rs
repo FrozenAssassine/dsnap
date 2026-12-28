@@ -12,7 +12,7 @@ use dsnap_core::backup::{backup, clone_onto, BackupOptions, ParentSource, Progre
 use dsnap_core::codec::Codec;
 use dsnap_core::format::DEFAULT_BLOCK_SIZE;
 use dsnap_core::hashfile::HashFile;
-use dsnap_core::image::{self, ImageReader};
+use dsnap_core::image;
 use dsnap_core::livedisk::Writers;
 use dsnap_core::merge::{merge, MergeOptions};
 use dsnap_core::partitions::PartitionId;
@@ -1336,13 +1336,23 @@ fn cmd_info(cli: &Cli, a: &InfoArgs) -> Result<()> {
     }
 
     let password = PasswordArgs::from(&a.pw).resolve(false)?;
-    let img = match ImageReader::open(&a.image, password.as_deref()) {
+    let img = match image::open_to_browse(&a.image, None, password.as_deref()) {
         Err(dsnap_core::Error::PasswordRequired) => {
             // Still show what can be read without the key.
             bail!("this image is encrypted; pass --ask-password to read its details");
         }
         other => other?,
     };
+    // What the reader makes up for a `.sna` to look like an image of dsnap
+    // is not a fact about it.
+    if let Some(s) = img.sna_info() {
+        if cli.json {
+            println!("{}", serde_json::to_string_pretty(s)?);
+        } else {
+            print_sna(&a.image, s);
+        }
+        return Ok(());
+    }
     let m = img.metadata();
 
     if cli.json {
@@ -1421,6 +1431,38 @@ fn cmd_info(cli: &Cli, a: &InfoArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `info` for an image of Drive Snapshot. The strings in it have no control
+/// characters.
+fn print_sna(path: &Path, s: &dsnap_core::sna::Info) {
+    println!("Image            {}", path.display());
+    println!("  written by     Drive Snapshot; dsnap can only mount and read it");
+    println!("  created        {}", s.created);
+    println!("  source         {} {}", s.source, s.label);
+    println!("  computer       {}", s.computer);
+    println!(
+        "  size           {} ({} bytes)",
+        human_bytes(s.size),
+        s.size
+    );
+    println!(
+        "  encryption     {}",
+        if s.encrypted { "AES-256" } else { "none" }
+    );
+    println!("  parts          {}", s.parts.len());
+    println!(
+        "  stored         {} in {} blocks",
+        human_bytes(s.stored_bytes),
+        s.stored_blocks
+    );
+    match &s.full {
+        Some(full) => println!(
+            "  type           differential, read with {}",
+            full.display()
+        ),
+        None => println!("  type           full backup"),
+    }
 }
 
 fn cmd_compare(cli: &Cli, a: &CompareArgs) -> Result<()> {

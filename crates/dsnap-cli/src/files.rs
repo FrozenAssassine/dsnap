@@ -30,7 +30,7 @@ struct Where {
 impl Where {
     fn open(&self) -> Result<ImageReader> {
         let password = PasswordArgs::from(&self.pw).resolve(false)?;
-        Ok(image::open_with_parent(
+        Ok(image::open_to_browse(
             &self.image,
             crate::parent_of(&self.image, &self.parent).as_deref(),
             password.as_deref(),

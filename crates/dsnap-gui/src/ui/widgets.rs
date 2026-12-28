@@ -232,6 +232,9 @@ pub struct ImageForm<'a> {
     pub parent: &'a mut String,
     pub password: &'a mut String,
     pub show: &'a mut bool,
+    /// Images of Drive Snapshot can be given too: nothing is done with them
+    /// but looking into them.
+    pub sna: bool,
 }
 
 pub fn image_form(ui: &mut Ui, p: &Palette, backend: &Arc<dyn Backend>, f: ImageForm) {
@@ -240,7 +243,14 @@ pub fn image_form(ui: &mut Ui, p: &Palette, backend: &Arc<dyn Backend>, f: Image
         (
             tr("Abbild", "Image"),
             f.image,
-            tr("Pfad zu einem .dsna-Abbild", "path to a .dsna image"),
+            if f.sna {
+                tr(
+                    "Pfad zu einem .dsna- oder .sna-Abbild",
+                    "path to a .dsna or .sna image",
+                )
+            } else {
+                tr("Pfad zu einem .dsna-Abbild", "path to a .dsna image")
+            },
         ),
         (
             tr("Vorgänger", "Parent"),
@@ -252,7 +262,12 @@ pub fn image_form(ui: &mut Ui, p: &Palette, backend: &Arc<dyn Backend>, f: Image
         ),
     ] {
         if path_row(ui, p, label, text, hint, browse) {
-            if let Some(file) = backend.pick_image(false, "") {
+            let picked = if f.sna {
+                backend.pick_browsable()
+            } else {
+                backend.pick_image(false, "")
+            };
+            if let Some(file) = picked {
                 *text = file.to_string_lossy().into_owned();
             }
         }

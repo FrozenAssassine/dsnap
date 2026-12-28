@@ -593,6 +593,10 @@ impl Backend for DemoBackend {
         None
     }
 
+    fn pick_browsable(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn pick_folder(&self, _start: Option<&Path>) -> Option<PathBuf> {
         None
     }

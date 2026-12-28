@@ -1,16 +1,19 @@
-//! Opening and reading a `.dsna` image.
+//! Opening and reading a `.dsna` image, and, to look into it, a `.sna` of
+//! Drive Snapshot behind the same reader.
 
 use crate::codec::Codec;
 use crate::crypto::{self, ImageKey};
 use crate::error::{Error, Result};
 use crate::format::{self, BlockEntry, BlockKind, Metadata};
+use crate::fsmap::ReadAt;
+use crate::sna::{self, Sna};
 use crate::split::SplitReader;
 use std::path::{Path, PathBuf};
 
 /// A readable image. For a differential image, [`ImageReader::attach_parent`]
 /// must be called before any block is read.
 pub struct ImageReader {
-    reader: SplitReader,
+    store: Store,
     path: PathBuf,
     meta: Metadata,
     index: Vec<BlockEntry>,
@@ -19,9 +22,24 @@ pub struct ImageReader {
     scratch: Vec<u8>,
 }
 
+/// Where the blocks come from.
+enum Store {
+    Own(SplitReader),
+    /// An image of Drive Snapshot, opened by [`open_to_browse`]. Its blocks
+    /// carry checksums of their own rather than hashes in an index.
+    Sna(Box<Sna>),
+}
+
+/// What is said when a `.sna` is given for anything but looking into it.
+const BROWSE_ONLY: &str = "this is an image of Drive Snapshot (.sna): dsnap can mount it and \
+     read files from it (mount, ls, extract, info), and nothing else";
+
 impl ImageReader {
     /// Open an image, deriving the encryption key if a password is needed.
     pub fn open(path: &Path, password: Option<&str>) -> Result<Self> {
+        if sna::is_sna(path) {
+            return Err(Error::other(BROWSE_ONLY));
+        }
         let mut reader = SplitReader::open(path)?;
 
         // The trailer is located twice: in the header, and in the footer,
@@ -94,7 +112,7 @@ impl ImageReader {
         };
 
         Ok(ImageReader {
-            reader,
+            store: Store::Own(reader),
             path: path.to_path_buf(),
             meta,
             index,
@@ -102,6 +120,67 @@ impl ImageReader {
             parent: None,
             scratch: Vec::new(),
         })
+    }
+
+    /// An image of Drive Snapshot as a reader: a volume in blocks of the
+    /// usual size, those that hold nothing marked as free.
+    fn from_sna(path: &Path, sna: Sna) -> Self {
+        let info = sna.info();
+        let block_size = format::DEFAULT_BLOCK_SIZE;
+        let block_count = info.size.div_ceil(block_size as u64);
+        let index = (0..block_count)
+            .map(|i| {
+                let from = i * block_size as u64;
+                let kind = if sna.holds(from, from + block_size as u64) {
+                    BlockKind::Present
+                } else {
+                    BlockKind::Unallocated
+                };
+                BlockEntry::virtual_block(kind, [0; 32])
+            })
+            .collect();
+        let meta = Metadata {
+            image_id: info.id.clone(),
+            tool_version: "Drive Snapshot".into(),
+            created_unix: info.created_unix,
+            source_label: info.source.clone(),
+            source_size: info.size,
+            block_size,
+            block_count,
+            codec: Codec::Store,
+            used_blocks_only: true,
+            filesystem: None,
+            computer_name: Some(info.computer.clone()),
+            split_size: None,
+            part_count: info.parts.len() as u32,
+            parent: None,
+            encryption: None,
+            stored_blocks: info.stored_blocks,
+            stored_bytes: info.stored_bytes,
+            sector_size: info.sector_size,
+            excluded: Vec::new(),
+            exclude_patterns: Vec::new(),
+            unreadable: Vec::new(),
+            omitted: Vec::new(),
+            source_identity: None,
+        };
+        ImageReader {
+            store: Store::Sna(Box::new(sna)),
+            path: path.to_path_buf(),
+            meta,
+            index,
+            key: None,
+            parent: None,
+            scratch: Vec::new(),
+        }
+    }
+
+    /// What a `.sna` says about itself; `None` for an image of dsnap.
+    pub fn sna_info(&self) -> Option<&sna::Info> {
+        match &self.store {
+            Store::Own(_) => None,
+            Store::Sna(s) => Some(s.info()),
+        }
     }
 
     pub fn metadata(&self) -> &Metadata {
@@ -122,7 +201,10 @@ impl ImageReader {
     }
 
     pub fn part_paths(&self) -> Vec<PathBuf> {
-        self.reader.part_paths()
+        match &self.store {
+            Store::Own(r) => r.part_paths(),
+            Store::Sna(s) => s.info().parts.clone(),
+        }
     }
 
     /// True when this image only stores what changed since a parent.
@@ -212,6 +294,10 @@ impl ImageReader {
         if len == 0 {
             return Ok(());
         }
+        let reader = match &mut self.store {
+            Store::Own(r) => r,
+            Store::Sna(s) => return s.read_at(i * self.meta.block_size as u64, out),
+        };
         let entry = *self
             .index
             .get(i as usize)
@@ -238,7 +324,7 @@ impl ImageReader {
 
         self.scratch.clear();
         self.scratch.resize(entry.stored_len as usize, 0);
-        self.reader.read_exact_at(entry.offset, &mut self.scratch)?;
+        reader.read_exact_at(entry.offset, &mut self.scratch)?;
 
         let plain_compressed = match &self.key {
             Some(k) => k.decrypt(i, &self.scratch)?,
@@ -265,6 +351,10 @@ impl ImageReader {
     /// Read a block and check it against the hash recorded at backup time.
     pub fn read_block_verified(&mut self, i: u64, out: &mut Vec<u8>) -> Result<()> {
         self.read_block(i, out)?;
+        // A `.sna` checks each block it stores as it is read.
+        if matches!(self.store, Store::Sna(_)) {
+            return Ok(());
+        }
         let expected = self.index[i as usize].hash;
         if blake3::hash(out).as_bytes() != &expected {
             return Err(Error::BlockChecksum { index: i });
@@ -314,6 +404,21 @@ pub fn open_with_parent(
     }
     img.attach_parent(below.expect("the chain has a first image"))?;
     Ok(img)
+}
+
+/// Open an image to look into it: one of dsnap, as [`open_with_parent`] does,
+/// or one of Drive Snapshot. For a differential `.sna` the full image is
+/// found by itself or is `parent_path`.
+pub fn open_to_browse(
+    path: &Path,
+    parent_path: Option<&Path>,
+    password: Option<&str>,
+) -> Result<ImageReader> {
+    if !sna::is_sna(path) {
+        return open_with_parent(path, parent_path, password);
+    }
+    let sna = Sna::open(path, parent_path, password)?;
+    Ok(ImageReader::from_sna(path, sna))
 }
 
 /// The files of the images `path` builds on, as far as they are found.
