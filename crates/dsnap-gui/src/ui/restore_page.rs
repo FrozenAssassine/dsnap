@@ -1,7 +1,9 @@
 //! The restore page: choose an image, what of it to restore, where to put it,
 //! and confirm in words what will be erased.
 
-use super::backup_page::{disk_line, disk_name, disk_title, no_table_cell, part_cell};
+use super::backup_page::{
+    disk_line, disk_name, disk_title, no_table_cell, part_cell, volume_title,
+};
 use super::disk_graph::{self, Card, Cell, Hit, Sort, State};
 use super::widgets::{self, Tone};
 use super::{theme, Env, Intent};
@@ -1149,7 +1151,7 @@ fn part_label(p: Option<&dsnap_core::partitions::PartitionInfo>) -> String {
 
 fn part_title(p: &DiskPartition) -> String {
     match &p.volume {
-        Some(v) => v.id.clone(),
+        Some(v) => volume_title(v),
         None => p.type_name.clone(),
     }
 }

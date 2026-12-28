@@ -691,6 +691,10 @@ needed.
   whatever file system is on them. A mounted source is read as it is, with a
   warning. That includes Btrfs outside LVM (a Btrfs subvolume snapshot is not
   a block device).
+* A **whole disk** is refused while a file system on a partition it takes is
+  mounted, unless `--no-vss` is given. Partitions left out (`--partitions`, or
+  not ticked in the interface) may stay mounted: for one partition of a disk,
+  only that one has to be unmounted.
 * Btrfs on LVM works, but an image of Btrfs, restored next to the original,
   has the same UUID. Do not mount one while the other is there.
 * A snapshot of a mounted **XFS** has an open log, so it is read in full.
@@ -774,7 +778,9 @@ file that needs nothing installed.
 * **Back up:** click partitions, or *Whole disk* for all of it, on one disk or
   several. Partitions of one disk go into **one** image together with the
   partition table. If Windows is chosen without the partitions it starts from, the
-  interface offers to add them. The folder and the start button stay in view at the bottom. Options:
+  interface offers to add them. The folder and the start button stay in view at the
+  bottom, with a field for the name of each disk's image; left empty, it is named
+  after the disk and the time. A file that is already there is not written over. Options:
   compression, password, parts, files to leave out, differential against an
   earlier image, bad sectors, and a check afterwards (on by default).
 * **Restore:** choose an image and see the disk inside it, with what was not
@@ -793,7 +799,7 @@ invented disks and does nothing.
 
 Schedules, rotation, upload, clone, merging, key files and taking out single files are on the command line only.
 
-> **How far this is proven:** 48 tests cover the choices, the jobs against
+> **How far this is proven:** 51 tests cover the choices, the jobs against
 > files, clicks on a disk, and the drawing of every page with invented disks.
 > Backing up and restoring real or virtual disks *through the interface* has not
 > been tried; the engine below it is the one the VHDX runs used.
@@ -829,13 +835,14 @@ On a test machine, `DSNAP_VIRTUAL_ONLY=1` makes `dsnap` refuse to write to any
 device that is not a virtual disk (a VHD or VHDX on Windows, a loop device on
 Linux). It is a safety net for test runs, not a security boundary.
 
-429 tests on Windows, 414 on Linux. Only on Windows (27): thirteen shadow-copy tests,
+432 tests on Windows, 419 on Linux. Only on Windows (27): thirteen shadow-copy tests,
 four about device paths, locked volumes and virtual disks, one that keeps a partition table
 off a volume, two about names and compression only Windows knows, six about mounting with WinFsp, and one that has
 the Task Scheduler check the task definitions; only on Linux: eight tests of the LVM snapshot logic against
 stand-in commands, two telling disk names from partition and device-mapper
-names, one reading mount points with blanks, and one that mounts through the
-program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
+names, one reading mount points with blanks, one pinning mounted file systems
+on their partitions, one reading drive names as udev notes them, and one that
+mounts through the program. Tests that need WinFsp or FUSE say `NOT TESTED` and pass where it is missing. (The two lists were compared with `cargo test -- --list`
 on both sides.) The engine's source and target are an abstraction over "a
 thing with bytes at offsets", so the whole test suite runs against ordinary
 files — **no test can touch a real disk**, which for a disk imager is a
@@ -1039,7 +1046,9 @@ Still unverified:
   exactly the files from before. A snapshot that ran full, a group without
   free space, Ctrl+C, SIGTERM and SIGHUP left no image and no snapshot; after
   `kill -9` the next run named what was left. A backup of a disk, or of a
-  physical volume on a whole device, with mounted volumes on it is refused; a
+  physical volume on a whole device, with mounted volumes on what it takes is
+  refused (on 28 December also checked: one partition of a disk with the others
+  mounted, with 512 and 4096 byte sectors, LVM and Btrfs across two of them); a
   physical volume on a partition is read with a warning. A restore is refused
   onto a mounted logical volume, a device or partition with something mounted
   from it or on top of it, and a disk holding one.

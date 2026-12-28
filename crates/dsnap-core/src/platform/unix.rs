@@ -172,14 +172,16 @@ fn block_mounts() -> Vec<Mount> {
         .collect()
 }
 
+/// The device number sysfs gives for the block device it describes at `sys`.
+fn device_of(sys: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(sys.join("dev")).ok()?;
+    let (major, minor) = text.trim().split_once(':')?;
+    Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
+}
+
 /// The devices that sit on `dev`: its partitions, and whatever is stacked on
 /// it or on them (LVM volumes, RAID arrays, encrypted mappings).
 fn devices_on(dev: u64) -> Vec<u64> {
-    fn number(sys: &Path) -> Option<u64> {
-        let text = std::fs::read_to_string(sys.join("dev")).ok()?;
-        let (major, minor) = text.trim().split_once(':')?;
-        Some(libc::makedev(major.parse().ok()?, minor.parse().ok()?))
-    }
     let mut found = Vec::new();
     let mut todo = vec![dev];
     while let Some(d) = todo.pop() {
@@ -195,7 +197,7 @@ fn devices_on(dev: u64) -> Vec<u64> {
             .flatten()
             .flatten()
             .map(|e| e.path());
-        for next in partitions.chain(holders).filter_map(|p| number(&p)) {
+        for next in partitions.chain(holders).filter_map(|p| device_of(&p)) {
             if !found.contains(&next) {
                 found.push(next);
                 todo.push(next);
@@ -225,13 +227,124 @@ pub fn mounted_above(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Mount points whose device sits on the disk `path` names, for example
-/// `/dev/sda1` and `/dev/sda2` when asked about `/dev/sda`.
-pub fn mounted_volumes_on_disk(path: &Path) -> Vec<String> {
-    if !is_physical_drive(path) {
+/// A part of a disk, as `(start, len)` in bytes.
+type Extent = (u64, u64);
+
+/// What is mounted on the disk `path` names, for example `/dev/sda1` and
+/// `/dev/sda2` when asked about `/dev/sda`, each with the partition it sits on.
+/// `None` when it cannot be pinned on partitions. A file system on several
+/// partitions (LVM, RAID, Btrfs) is listed once for each, one after the other.
+pub fn mounted_extents_on_disk(path: &Path) -> Vec<(String, Option<Extent>)> {
+    let Some(dev) = block_number(path).filter(|_| is_physical_drive(path)) else {
         return Vec::new();
+    };
+    let mut seen = Vec::new();
+    let mounts: Vec<(String, Vec<u64>)> = block_mounts()
+        .into_iter()
+        .filter_map(|m| {
+            (!seen.contains(&m.dev)).then(|| {
+                seen.push(m.dev);
+                let mut made_of = btrfs_members(m.dev);
+                made_of.push(m.dev);
+                (format!("{} on {}", m.source, m.at), made_of)
+            })
+        })
+        .collect();
+    pin(&mounts, &devices_on(dev), &partitions_of(dev))
+}
+
+/// The partitions of a disk, each with the devices that are it or sit on it.
+/// One whose place cannot be read is left out, so that what is mounted on it
+/// counts as anywhere on the disk.
+fn partitions_of(dev: u64) -> Vec<(Extent, Vec<u64>)> {
+    // `start` and `size` are in units of 512 bytes whatever the sector size.
+    fn bytes(sys: &Path, name: &str) -> Option<u64> {
+        let text = std::fs::read_to_string(sys.join(name)).ok()?;
+        text.trim().parse::<u64>().ok()?.checked_mul(512)
     }
-    mounted_above(path)
+    std::fs::read_dir(sysfs_of(dev))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("partition").exists())
+        .filter_map(|sys| {
+            let number = device_of(&sys)?;
+            let mut on = devices_on(number);
+            on.push(number);
+            Some(((bytes(&sys, "start")?, bytes(&sys, "size")?), on))
+        })
+        .collect()
+}
+
+/// The devices of the Btrfs that `dev` belongs to. The mount table names only
+/// one of them.
+fn btrfs_members(dev: u64) -> Vec<u64> {
+    for fs in std::fs::read_dir("/sys/fs/btrfs")
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let members: Vec<u64> = std::fs::read_dir(fs.path().join("devices"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| device_of(&e.path()))
+            .collect();
+        if members.contains(&dev) {
+            return members;
+        }
+    }
+    Vec::new()
+}
+
+/// `mounts`: each a name and the devices it is made of. `on_disk`: every
+/// device that sits on the disk. `partitions`: from [`partitions_of`].
+fn pin(
+    mounts: &[(String, Vec<u64>)],
+    on_disk: &[u64],
+    partitions: &[(Extent, Vec<u64>)],
+) -> Vec<(String, Option<Extent>)> {
+    let mut found = Vec::new();
+    for (name, made_of) in mounts {
+        let here: Vec<&u64> = made_of.iter().filter(|d| on_disk.contains(d)).collect();
+        if here.is_empty() {
+            continue;
+        }
+        let pinned = here
+            .iter()
+            .all(|d| partitions.iter().any(|(_, on)| on.contains(d)));
+        if !pinned {
+            found.push((name.clone(), None));
+            continue;
+        }
+        for (extent, on) in partitions {
+            if here.iter().any(|d| on.contains(d)) {
+                found.push((name.clone(), Some(*extent)));
+            }
+        }
+    }
+    found
+}
+
+/// `BLKFLSBUF`: drop what the kernel has cached for a block device.
+const BLKFLSBUF: libc::c_ulong = 0x1261;
+
+/// Makes reads of the device `path` come from the disk. A whole disk has a
+/// cache of its own, apart from those of its partitions. While one of them is
+/// mounted it stays, so what was read through the disk before can be older
+/// than what has been written to another partition since.
+pub fn drop_cached(path: &Path) -> Result<()> {
+    let f = File::open(path).path_ctx(path)?;
+    // SAFETY: the ioctl takes no argument.
+    if unsafe { libc::ioctl(f.as_raw_fd(), BLKFLSBUF, 0) } != 0 {
+        return Err(Error::other(format!(
+            "cannot drop the cached contents of {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
 }
 
 pub fn disk_number_of_path(_path: &Path) -> Option<u32> {
@@ -365,10 +478,16 @@ pub fn list_drives() -> Result<Vec<super::DriveInfo>> {
         out.push(super::DriveInfo {
             id: dev.clone(),
             raw_path: dev.clone(),
-            label: std::fs::read_to_string(format!("{sys}/device/model"))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            // The name of the file system; a whole disk without one goes by
+            // its model.
+            label: block_number(Path::new(&dev))
+                .and_then(list_disks::label_of)
+                .or_else(|| {
+                    std::fs::read_to_string(format!("{sys}/device/model"))
+                        .ok()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                }),
             filesystem: None,
             size: blocks * 1024,
             used: None,
@@ -406,6 +525,34 @@ pub use list_disks::list_disks;
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// Three partitions (devices 1 to 3), an encrypted mapping (20) on the
+    /// third, and device 10 as a volume on the second and third.
+    #[test]
+    fn mounted_file_systems_are_pinned_on_their_partitions() {
+        let on_disk = [1, 2, 3, 10, 20, 30];
+        let parts = [
+            ((100, 10), vec![1]),
+            ((200, 10), vec![2, 10]),
+            ((300, 10), vec![3, 10, 20]),
+        ];
+        let pinned = |made_of: &[u64]| {
+            pin(&[("m".into(), made_of.to_vec())], &on_disk, &parts)
+                .into_iter()
+                .map(|(_, extent)| extent)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pinned(&[2]), [Some((200, 10))]);
+        assert_eq!(pinned(&[20]), [Some((300, 10))], "stacked on one");
+        assert_eq!(pinned(&[10]), [Some((200, 10)), Some((300, 10))]);
+        // Btrfs: members here and on another disk (99).
+        assert_eq!(pinned(&[99, 1]), [Some((100, 10))]);
+        assert_eq!(pinned(&[1, 3]), [Some((100, 10)), Some((300, 10))]);
+        // Stacked on the disk itself (30): anywhere on it.
+        assert_eq!(pinned(&[30]), [None]);
+        assert_eq!(pinned(&[1, 30]), [None]);
+        assert_eq!(pinned(&[99]), [], "nothing of it is here");
+    }
 
     #[test]
     fn whole_disks_are_told_from_partitions() {

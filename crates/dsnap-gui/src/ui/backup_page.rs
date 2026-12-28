@@ -8,17 +8,18 @@ use crate::fmt;
 use crate::i18n::tr;
 use crate::job::{BackupStep, JobSpec};
 use crate::model::backup::{
-    assign_names, backup_options, cannot_subset, check, plan, slots, Check, DiskJob, Note, Options,
-    Selection, PAGEFILE_EXCLUDES,
+    apply_names, assign_names, backup_options, cannot_subset, check, plan, slots, Check, DiskJob,
+    Note, Options, Selection, PAGEFILE_EXCLUDES,
 };
 use crate::model::boxes::Slot;
 use dsnap_core::codec::Codec;
-use dsnap_core::platform::disks::{Disk, DiskPartition};
+use dsnap_core::platform::disks::{Disk, DiskPartition, VolumeInfo};
 use dsnap_core::platform::Place;
 use eframe::egui::{self, Ui};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub struct BackupPage {
@@ -28,7 +29,9 @@ pub struct BackupPage {
     place: Option<(String, Place)>,
     /// File names for the jobs, made when the folder or the disks change, so
     /// that the file system is not asked about them on every frame.
-    names: Option<(String, Vec<(String, String)>)>,
+    names: Option<Named>,
+    /// What was typed as the name of each disk's image, by disk.
+    pub own_names: BTreeMap<String, String>,
     pub codec: Option<Codec>,
     pub pw_on: bool,
     pub pw1: String,
@@ -43,6 +46,28 @@ pub struct BackupPage {
     pub skip_bad: bool,
     /// Whether the options start open (the window opens them only on demand).
     pub options_open: bool,
+}
+
+/// The file names of a plan, as long as nothing they depend on changes.
+struct Named {
+    made: Instant,
+    key: String,
+    /// The name proposed for each disk.
+    proposed: Vec<(String, String)>,
+    /// The name each image gets.
+    used: Vec<(String, String)>,
+    notes: Vec<Note>,
+}
+
+/// How long the answer that a name is taken holds.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+impl Named {
+    fn name_taken(&self) -> bool {
+        self.notes
+            .iter()
+            .any(|n| matches!(n, Note::NameTaken { .. }))
+    }
 }
 
 impl BackupPage {
@@ -102,15 +127,28 @@ impl BackupPage {
     /// The jobs for the current selection, each with its file name.
     fn jobs(&mut self, env: &Env) -> Vec<DiskJob> {
         let mut jobs = plan(&self.selection, env.disks);
+        // A running job is making files. Names kept from then would not know
+        // of them, and the next start would write over an image just made.
+        if env.busy {
+            self.names = None;
+            return jobs;
+        }
         let key = format!(
             "{}|{}",
             self.folder.trim(),
             jobs.iter()
-                .map(|j| j.disk_id.as_str())
+                .map(|j| {
+                    let own = self.own_names.get(&j.disk_id).map_or("", |n| n.trim());
+                    format!("{}={own}", j.disk_id)
+                })
                 .collect::<Vec<_>>()
-                .join(",")
+                .join("|")
         );
-        if self.names.as_ref().map_or(true, |(k, _)| *k != key) {
+        let stale = self.names.as_ref().map_or(true, |n| {
+            // The file in the way may have been moved since.
+            n.key != key || (n.name_taken() && n.made.elapsed() >= LOOK_AGAIN)
+        });
+        if stale {
             let stamp = env.backend.stamp();
             let folder = PathBuf::from(self.folder.trim());
             let backend = env.backend.clone();
@@ -120,20 +158,35 @@ impl BackupPage {
                     || backend.file_len(&folder.join(format!("{n}.001"))).is_some()
             };
             assign_names(&mut jobs, &stamp.date, &stamp.time, &exists);
-            let names = jobs
-                .iter()
-                .map(|j| (j.disk_id.clone(), j.file_name.clone()))
-                .collect();
-            self.names = Some((key, names));
+            let by_disk = |jobs: &[DiskJob]| {
+                jobs.iter()
+                    .map(|j| (j.disk_id.clone(), j.file_name.clone()))
+                    .collect()
+            };
+            let proposed = by_disk(&jobs);
+            let notes = apply_names(&mut jobs, &self.own_names, &exists);
+            self.names = Some(Named {
+                made: Instant::now(),
+                key,
+                proposed,
+                used: by_disk(&jobs),
+                notes,
+            });
         }
-        if let Some((_, names)) = &self.names {
+        if let Some(named) = &self.names {
             for j in &mut jobs {
-                if let Some((_, n)) = names.iter().find(|(id, _)| *id == j.disk_id) {
+                if let Some((_, n)) = named.used.iter().find(|(id, _)| *id == j.disk_id) {
                     j.file_name = n.clone();
                 }
             }
         }
         jobs
+    }
+
+    /// Whether file names are being kept from one frame to the next.
+    #[cfg(test)]
+    pub fn keeps_names(&self) -> bool {
+        self.names.is_some()
     }
 
     pub fn ui(&mut self, ui: &mut Ui, env: &Env) -> Option<Intent> {
@@ -232,13 +285,19 @@ impl BackupPage {
         let opts = self.options();
         let place = self.place(env.backend);
         let fs = place.as_ref().and_then(|p| p.filesystem.clone());
-        let checked = check(
+        let mut checked = check(
             &jobs,
             env.disks,
             &opts,
             Some(self.folder.trim()).filter(|f| !f.is_empty()),
             place.as_ref(),
         );
+        if let Some(named) = &self.names {
+            checked.notes.extend(named.notes.iter().cloned());
+            if named.name_taken() {
+                ui.ctx().request_repaint_after(LOOK_AGAIN);
+            }
+        }
 
         let names: Vec<String> = jobs
             .iter()
@@ -422,6 +481,7 @@ impl BackupPage {
                 self.folder = dir.to_string_lossy().into_owned();
             }
         }
+        self.name_rows(ui, env, jobs);
         let Some(place) = self.place(env.backend) else {
             return;
         };
@@ -433,6 +493,39 @@ impl BackupPage {
             line = format!("{line} · {} {}", tr("wird zu", "becomes"), names.join(", "));
         }
         widgets::form_note(ui, &p, &line);
+    }
+
+    /// One field for the name of each image, under the folder they go to.
+    fn name_rows(&mut self, ui: &mut Ui, env: &Env, jobs: &[DiskJob]) {
+        if jobs.is_empty() {
+            return;
+        }
+        let p = env.p;
+        let proposed: Vec<String> = jobs
+            .iter()
+            .map(|job| {
+                self.names
+                    .as_ref()
+                    .and_then(|n| n.proposed.iter().find(|(id, _)| *id == job.disk_id))
+                    .map_or(String::new(), |(_, name)| name.clone())
+            })
+            .collect();
+        // With many disks the rows scroll, so that the disks stay in view.
+        egui::ScrollArea::vertical()
+            .id_salt("image names")
+            .max_height(112.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for (job, proposed) in jobs.iter().zip(&proposed) {
+                    let disk = job.disk_id.trim_start_matches("/dev/");
+                    let label = format!("{} {disk}", tr("Name für", "Name for"));
+                    let text = self.own_names.entry(job.disk_id.clone()).or_default();
+                    widgets::form_row(ui, &p, &label, |ui| {
+                        let w = ui.available_width();
+                        ui.add(widgets::field(text).desired_width(w).hint_text(proposed));
+                    });
+                }
+            });
     }
 
     /// What is set in the options, for the line that opens them.
@@ -625,6 +718,8 @@ impl BackupPage {
     /// The disks were read again: keep what still means the same disk.
     pub fn disks_changed(&mut self, old: &[Disk], new: &[Disk]) {
         self.selection.keep_same(old, new);
+        self.own_names
+            .retain(|id, _| crate::model::backup::still_there(id, old, new));
         self.parent_texts
             .retain(|id, _| crate::model::backup::still_there(id, old, new));
         self.names = None;
@@ -653,6 +748,28 @@ fn notes(ui: &mut Ui, p: &super::theme::Palette, checked: &Check) {
                 ),
                 Note::PasswordEmpty => (Tone::Error, tr("Geben Sie ein Passwort ein.", "Enter a password.").to_string()),
                 Note::PasswordMismatch => (Tone::Error, tr("Die beiden Passwörter stimmen nicht überein.", "The two passwords do not match.").to_string()),
+                Note::BadName { disk_id } => (
+                    Tone::Error,
+                    format!(
+                        "{} {disk_id} {}",
+                        tr("Der Name für", "The name for"),
+                        tr("geht nicht als Dateiname (ohne / \\ : * ? \" < > |).", "cannot be a file name (without / \\ : * ? \" < > |)."),
+                    ),
+                ),
+                Note::NameTwice { name } => (
+                    Tone::Error,
+                    format!(
+                        "{name}: {}",
+                        tr("Zwei Festplatten haben denselben Namen.", "Two disks have the same name."),
+                    ),
+                ),
+                Note::NameTaken { name } => (
+                    Tone::Error,
+                    format!(
+                        "{name} {}",
+                        tr("gibt es in dem Ordner schon. Wählen Sie einen anderen Namen.", "is in the folder already. Choose another name."),
+                    ),
+                ),
                 Note::ParentMissing { disk_id } => (
                     Tone::Error,
                     format!(
@@ -768,6 +885,14 @@ pub fn disk_title(d: &Disk) -> String {
     }
 }
 
+/// A volume by its place and its name: `/dev/sdb2 (Daten)`, `C: (Windows)`.
+pub fn volume_title(v: &VolumeInfo) -> String {
+    match v.label.as_deref().filter(|l| !l.is_empty()) {
+        Some(l) => format!("{} ({l})", v.id),
+        None => v.id.clone(),
+    }
+}
+
 /// What the disk is sold as.
 pub fn disk_name(d: &Disk) -> String {
     d.model
@@ -778,8 +903,21 @@ pub fn disk_name(d: &Disk) -> String {
 /// Everything else that tells one disk from another.
 pub fn disk_line(d: &Disk) -> String {
     let style = d.style.as_deref();
+    // The names of its drives are what people know a disk by. Windows shows
+    // them with the drive letters; `/dev/sda` alone says nothing.
+    let labels: Vec<&str> = d
+        .partitions
+        .iter()
+        .filter_map(|p| p.volume.as_ref()?.label.as_deref())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let title = if labels.is_empty() || !d.id.starts_with("/dev/") {
+        disk_title(d)
+    } else {
+        format!("{} ({})", disk_title(d), labels.join(", "))
+    };
     [
-        Some(disk_title(d)),
+        Some(title),
         Some(fmt::bytes(d.size)),
         d.bus.clone(),
         Some(style.unwrap_or(tr("ohne Tabelle", "no table")).to_string()),
@@ -817,10 +955,7 @@ pub fn part_cell(part: &DiskPartition, picked: bool) -> Cell {
     };
     let size = fmt::bytes(part.len);
     let title = match &part.volume {
-        Some(v) => match v.label.as_deref().filter(|l| !l.is_empty()) {
-            Some(l) => format!("{} {l}", v.id),
-            None => v.id.clone(),
-        },
+        Some(v) => volume_title(v),
         None => short,
     };
     let mut lines = Vec::new();

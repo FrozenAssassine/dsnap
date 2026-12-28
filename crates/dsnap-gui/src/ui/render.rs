@@ -629,3 +629,24 @@ fn clicks_on_a_disk_pick_its_partitions_and_the_whole() {
     click(&mut app, &ctx, 310.0, 24.0); // the next page
     assert_eq!(app.page, Page::Restore);
 }
+
+#[test]
+fn file_names_are_not_kept_across_a_run() {
+    let mut app = App::new(Arc::new(DemoBackend));
+    backup_folder(&mut app, r"E:\Abbilder");
+    pick_part(&mut app, "HD4", 2);
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let step = |app: &mut App| {
+        let _ = ctx.run(egui::RawInput::default(), |c| app.ui(c, false));
+    };
+    step(&mut app);
+    assert!(app.backup.keeps_names());
+    app.start(crate::job::JobSpec::Backup {
+        steps: Vec::new(),
+        verify_after: false,
+    });
+    assert!(app.running());
+    step(&mut app);
+    assert!(!app.backup.keeps_names());
+}
